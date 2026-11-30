@@ -241,7 +241,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				Artists: true,
 			}
 			m.isLoading = true
-			go m.displaySearchResults(searchRes, &searchConf)
+			go m.displaySearchResults(searchRes, nil, &searchConf)
 			cmds = append(cmds, m.spinner.Tick)
 		case tracklist.ADD_TO_PLAYLIST:
 			if m.albumListActive() {

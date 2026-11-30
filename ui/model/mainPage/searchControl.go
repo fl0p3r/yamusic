@@ -35,8 +35,13 @@ func (m *Model) searchControl(msg search.Control) tea.Cmd {
 			return nil
 		}
 
+		waves, waveErr := m.client.SearchWaves(req)
+		if waveErr != nil {
+			log.Print(log.LVL_ERROR, "failed to search waves [%s]: %s", req, waveErr)
+		}
+
 		m.isLoading = true
-		go m.displaySearchResults(searchRes, nil)
+		go m.displaySearchResults(searchRes, waves, nil)
 		return m.spinner.Tick
 	case search.CANCEL:
 		m.isSearchActive = false
@@ -53,7 +58,7 @@ func (m *Model) searchControl(msg search.Control) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) displaySearchResults(res api.SearchResult, searchConfig *config.Search) {
+func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearchItem, searchConfig *config.Search) {
 	defer m.Send(LOADING_DONE)
 
 	playlists := m.playlists.Items()
@@ -86,6 +91,7 @@ func (m *Model) displaySearchResults(res api.SearchResult, searchConfig *config.
 
 	var (
 		wg             sync.WaitGroup
+		waveBlocks     []menuBlock
 		artistBlocks   []menuBlock
 		albumBlocks    []menuBlock
 		playlistBlocks []menuBlock
@@ -93,6 +99,14 @@ func (m *Model) displaySearchResults(res api.SearchResult, searchConfig *config.
 
 	if searchConfig == nil {
 		searchConfig = config.Current.Search
+	}
+
+	if len(waves) > 0 {
+		waveBlocks = make([]menuBlock, len(waves))
+		for i := range waves {
+			wg.Add(1)
+			go m.loadSearchWave(&wg, waves[i], &waveBlocks[i])
+		}
 	}
 
 	if searchConfig.Artists && len(res.Artists.Results) > 0 {
@@ -127,11 +141,17 @@ func (m *Model) displaySearchResults(res api.SearchResult, searchConfig *config.
 				continue
 			}
 			wg.Add(1)
-			go m.loadSearchPlaylists(&wg, pl, &albumBlocks[i])
+			go m.loadSearchPlaylists(&wg, pl, &playlistBlocks[i])
 		}
 	}
 
 	wg.Wait()
+	for i := range waveBlocks {
+		if waveBlocks[i].err != nil || len(waveBlocks[i].items) == 0 {
+			continue
+		}
+		playlists = append(playlists, waveBlocks[i].items...)
+	}
 	for i := range artistBlocks {
 		if artistBlocks[i].err != nil || len(artistBlocks[i].items) == 0 {
 			continue
@@ -158,6 +178,37 @@ func (m *Model) displaySearchResults(res api.SearchResult, searchConfig *config.
 	m.playlists.SetItems(playlists)
 	m.playlists.Select(searchResIndex)
 	m.Send(playlist.CURSOR_DOWN)
+}
+
+func (m *Model) loadSearchWave(wg *sync.WaitGroup, wave api.WaveSearchItem, block *menuBlock) {
+	defer wg.Done()
+
+	if m.client == nil || len(wave.Seeds) == 0 {
+		return
+	}
+
+	session, err := m.client.RotorNewSessionSeeds(wave.Seeds)
+	if err != nil || len(session.Sequence) == 0 {
+		log.Print(log.LVL_ERROR, "failed to start searched wave [%s]: %s", wave.Title, err)
+		block.err = errors.New("search wave")
+		return
+	}
+
+	item := &playlist.Item{
+		Name:         "wave: " + wave.Title,
+		Kind:         playlist.MYWAVE,
+		Active:       true,
+		Subitem:      true,
+		Rotor:        true,
+		SessionId:    session.RadioSessionId,
+		SessionBatch: session.BatchId,
+		StationId:    wave.Id,
+		Tracks:       []api.Track{session.Sequence[0].Track},
+	}
+	if len(session.AcceptedSeeds) > 0 {
+		item.StationId = session.AcceptedSeeds[0]
+	}
+	block.items = append(block.items, item)
 }
 
 func (m *Model) loadSearchArtist(wg *sync.WaitGroup, artist *api.Artist, withPopular bool, block *menuBlock) {

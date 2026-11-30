@@ -415,6 +415,25 @@ type SearchSuggest struct {
 	Suggestions []string `json:"suggestions"`
 }
 
+type WaveSearchItem struct {
+	Id       StationId `json:"id"`
+	Seeds    []string  `json:"seeds"`
+	Title    string    `json:"title"`
+	SubTitle string    `json:"subTitle"`
+	Color    string    `json:"color"`
+}
+
+type InstantMixedResultItem struct {
+	Type string          `json:"type"`
+	Wave *WaveSearchItem `json:"wave,omitempty"`
+}
+
+type InstantMixedResult struct {
+	SearchRequestId string                   `json:"searchRequestId"`
+	Text            string                   `json:"text"`
+	Results         []InstantMixedResultItem `json:"results"`
+}
+
 type TrackLyrics struct {
 	DownloadUrl     string   `json:"downloadUrl"`
 	LyricId         string   `json:"lyricId"`

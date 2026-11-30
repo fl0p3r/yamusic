@@ -619,6 +619,28 @@ func (client *YaMusicClient) SearchSuggest(part string) (suggestions SearchSugge
 	return
 }
 
+func (client *YaMusicClient) SearchWaves(request string) ([]WaveSearchItem, error) {
+	if client == nil {
+		return nil, errors.New("client is nil")
+	}
+	res, _, err := getRequest[InstantMixedResult](client.token, "/search/instant/mixed", url.Values{
+		"text":     {request},
+		"type":     {"wave"},
+		"page":     {"0"},
+		"pageSize": {"5"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	waves := make([]WaveSearchItem, 0, len(res.Results))
+	for _, item := range res.Results {
+		if item.Type == "wave" && item.Wave != nil && len(item.Wave.Seeds) > 0 {
+			waves = append(waves, *item.Wave)
+		}
+	}
+	return waves, nil
+}
+
 func (client *YaMusicClient) TrackLyricsRequest(trackId string) (LRCLyrics []LyricPair, err error) {
 	timestamp := fmt.Sprintf("%d", time.Now().Unix())
 	// scary algorithm to sign the request (required for lyrics)
