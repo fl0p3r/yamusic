@@ -35,130 +35,129 @@ func (d ItemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 		return
 	}
 
-	// 1-line dense tabular format
-	sep := style.TrackVersionStyle.Render("│")
+	isSelected := index == m.Index()
+	leftMark := " "
+	if isSelected {
+		leftMark = style.AccentTextStyle.Render("▎")
+	}
+
+	var numCell string
+	if item.IsPlaying {
+		numCell = style.AccentTextStyle.Bold(true).Render("► ")
+	} else {
+		numCell = style.TrackVersionStyle.Render(fmt.Sprintf("%02d", (index%99)+1))
+	}
+
+	showAlbum := m.Width() >= 82
 
 	if item.Album != nil {
-			prefix := "   "
-			if item.IsPlaying {
-				prefix = style.AccentTextStyle.Bold(true).Render(" > ")
-			}
-			colNum := " " + style.TrackVersionStyle.Render(fmt.Sprintf("%02d", index+1)) + " "
-			meta := fmt.Sprintf("%d trk", item.Album.TrackCount)
-			if item.Album.Year > 0 {
-				meta = fmt.Sprintf("%d", item.Album.Year)
-			}
-			colMeta := " " + style.TrackVersionStyle.Render(fmt.Sprintf("%-5s", meta)) + " " + sep + "   "
-
-			remWidth := m.Width() - 30
-			if remWidth < 20 {
-				remWidth = 20
-			}
-			titleW := remWidth * 55 / 100
-			artistW := remWidth - titleW
-
-			title := item.Album.Title
-			if lipgloss.Width(title) > titleW-1 {
-				title = lipgloss.NewStyle().MaxWidth(titleW-2).Render(title) + ".."
-			}
-			if titleW > lipgloss.Width(title) {
-				title += strings.Repeat(" ", titleW-lipgloss.Width(title))
-			}
-
-			artist := item.Artists
-			if lipgloss.Width(artist) > artistW-1 {
-				artist = lipgloss.NewStyle().MaxWidth(artistW-2).Render(artist) + ".."
-			}
-			if artistW > lipgloss.Width(artist) {
-				artist += strings.Repeat(" ", artistW-lipgloss.Width(artist))
-			}
-
-			line := prefix + sep + colNum + sep + " " + style.TrackTitleStyle.Render(title) + " " + sep + " " + style.TrackArtistStyle.Render(artist) + " " + sep + colMeta
-			rowStyle := lipgloss.NewStyle().Width(m.Width()).MaxWidth(m.Width())
-			if index == m.Index() {
-				rowStyle = rowStyle.Background(style.PlaylistSelectionColor).Bold(true)
-			}
-			fmt.Fprint(w, rowStyle.Render(line))
-			return
+		meta := fmt.Sprintf("%d trk", item.Album.TrackCount)
+		if item.Album.Year > 0 {
+			meta = fmt.Sprintf("%d", item.Album.Year)
 		}
+		colMeta := style.TrackVersionStyle.Render(fmt.Sprintf("%-5s", meta))
 
-		if item.Track == nil {
-			return
+		// leftMark(1) + " "(1) + num(2) + "  "(2) + "  "(2) + meta(5) + "  "(2) = 15
+		remWidth := m.Width() - 16
+		if remWidth < 16 {
+			remWidth = 16
 		}
+		titleW := remWidth * 58 / 100
+		artistW := remWidth - titleW
 
-		var prefix string
-		if item.IsPlaying {
-			prefix = style.AccentTextStyle.Bold(true).Render(" > ")
-		} else if index == m.Index() {
-			prefix = style.AccentTextStyle.Bold(true).Render(" * ")
-		} else {
-			prefix = "   "
-		}
+		title := truncatePad(item.Album.Title, titleW)
+		artist := truncatePad(item.Artists, artistW)
 
-		numStr := fmt.Sprintf("%02d", (index%99)+1)
-		colNum := " " + style.TrackVersionStyle.Render(numStr) + " "
-
-		durTotal := time.Millisecond * time.Duration(item.Track.DurationMs)
-		durStr := fmt.Sprintf("%02d:%02d", int(durTotal.Minutes()), int(durTotal.Seconds())%60)
-		var likeStr string
-		if (*d.likesMap)[item.Track.Id] {
-			likeStr = " " + style.AccentTextStyle.Bold(true).Render("*") + " "
-		} else {
-			likeStr = "   "
-		}
-
-		colMeta := " " + style.TrackVersionStyle.Render(durStr) + " " + sep + likeStr
-
-		// Fixed columns total width:
-		// prefix(3) + sep(1) + colNum(4) + sep(1) + " "(1) + " "(1) + sep(1) + " "(1) + " "(1) + sep(1) + " "(1) + " "(1) + sep(1) + colMeta(11) = 29
-		// Use 30 to keep 1 char safety margin.
-		remWidth := m.Width() - 30
-		if remWidth < 20 {
-			remWidth = 20
-		}
-
-		titleW := remWidth * 42 / 100
-		artistW := remWidth * 28 / 100
-		albumW := remWidth - titleW - artistW
-
-		title := item.Track.Title
-		if item.Track.Version != "" {
-			title += " (" + item.Track.Version + ")"
-		}
-		if lipgloss.Width(title) > titleW-1 {
-			title = lipgloss.NewStyle().MaxWidth(titleW-2).Render(title) + ".."
-		}
-		if titleW > lipgloss.Width(title) {
-			title += strings.Repeat(" ", titleW-lipgloss.Width(title))
-		}
-
-		artist := item.Artists
-		if lipgloss.Width(artist) > artistW-1 {
-			artist = lipgloss.NewStyle().MaxWidth(artistW-2).Render(artist) + ".."
-		}
-		if artistW > lipgloss.Width(artist) {
-			artist += strings.Repeat(" ", artistW-lipgloss.Width(artist))
-		}
-
-		var albumName string
-		if len(item.Track.Albums) > 0 {
-			albumName = item.Track.Albums[0].Title
-		}
-		if lipgloss.Width(albumName) > albumW-1 {
-			albumName = lipgloss.NewStyle().MaxWidth(albumW-2).Render(albumName) + ".."
-		}
-		if albumW > lipgloss.Width(albumName) {
-			albumName += strings.Repeat(" ", albumW-lipgloss.Width(albumName))
-		}
-
-		colTitle := style.TrackTitleStyle.Render(title)
-		colArtist := style.TrackArtistStyle.Render(artist)
-		colAlbum := style.TrackVersionStyle.Render(albumName)
-
-		line := prefix + sep + colNum + sep + " " + colTitle + " " + sep + " " + colArtist + " " + sep + " " + colAlbum + " " + sep + colMeta
+		line := leftMark + " " + numCell + "  " + style.TrackTitleStyle.Render(title) + "  " + style.TrackArtistStyle.Render(artist) + "  " + colMeta
 		rowStyle := lipgloss.NewStyle().Width(m.Width()).MaxWidth(m.Width())
-		if index == m.Index() {
+		if isSelected {
 			rowStyle = rowStyle.Background(style.PlaylistSelectionColor).Bold(true)
 		}
 		fmt.Fprint(w, rowStyle.Render(line))
+		return
+	}
+
+	if item.Track == nil {
+		return
+	}
+
+	durTotal := time.Millisecond * time.Duration(item.Track.DurationMs)
+	durStr := fmt.Sprintf("%02d:%02d", int(durTotal.Minutes()), int(durTotal.Seconds())%60)
+
+	var likeStr string
+	if (*d.likesMap)[item.Track.Id] {
+		likeStr = style.AccentTextStyle.Bold(true).Render("★")
+	} else {
+		likeStr = " "
+	}
+
+	// Fixed width:
+	// leftMark(1) + " "(1) + num(2) + "  "(2) + ... + "  "(2) + dur(5) + "  "(2) + like(1) + " "(1) = 17
+	// Plus 2 spaces per extra column gap.
+	fixedW := 19
+	if showAlbum {
+		fixedW = 21
+	}
+	remWidth := m.Width() - fixedW
+	if remWidth < 16 {
+		remWidth = 16
+	}
+
+	var titleW, artistW, albumW int
+	if showAlbum {
+		titleW = remWidth * 44 / 100
+		artistW = remWidth * 28 / 100
+		albumW = remWidth - titleW - artistW
+	} else {
+		titleW = remWidth * 58 / 100
+		artistW = remWidth - titleW
+	}
+
+	titleRaw := item.Track.Title
+	if item.Track.Version != "" {
+		titleRaw += " (" + item.Track.Version + ")"
+	}
+	title := truncatePad(titleRaw, titleW)
+	artist := truncatePad(item.Artists, artistW)
+
+	titleSt := style.TrackTitleStyle
+	if item.IsPlaying {
+		titleSt = titleSt.Foreground(style.AccentColor).Bold(true)
+	}
+
+	var cols string
+	if showAlbum {
+		var albumRaw string
+		if len(item.Track.Albums) > 0 {
+			albumRaw = item.Track.Albums[0].Title
+		}
+		album := truncatePad(albumRaw, albumW)
+		cols = titleSt.Render(title) + "  " + style.TrackArtistStyle.Render(artist) + "  " + style.TrackVersionStyle.Render(album)
+	} else {
+		cols = titleSt.Render(title) + "  " + style.TrackArtistStyle.Render(artist)
+	}
+
+	line := leftMark + " " + numCell + "  " + cols + "  " + style.TrackVersionStyle.Render(durStr) + "  " + likeStr + " "
+	rowStyle := lipgloss.NewStyle().Width(m.Width()).MaxWidth(m.Width())
+	if isSelected {
+		rowStyle = rowStyle.Background(style.PlaylistSelectionColor).Bold(true)
+	}
+	fmt.Fprint(w, rowStyle.Render(line))
+}
+
+func truncatePad(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) > width {
+		if width > 2 {
+			s = lipgloss.NewStyle().MaxWidth(width-2).Render(s) + ".."
+		} else {
+			s = lipgloss.NewStyle().MaxWidth(width).Render(s)
+		}
+	}
+	if pad := width - lipgloss.Width(s); pad > 0 {
+		s += strings.Repeat(" ", pad)
+	}
+	return s
 }

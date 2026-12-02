@@ -145,120 +145,7 @@ func (m *Model) View() string {
 	if m.Hidden {
 		return ""
 	}
-	return m.ViewCompact()
-}
-
-func (m *Model) ViewModern() string {
-	var playButton string
-	if m.IsPlaying() {
-		playButton = style.ActiveButtonStyle.Padding(0, 1).Margin(0).Render(style.IconPlay)
-	} else {
-		playButton = style.ActiveButtonStyle.Padding(0, 1).Margin(0).Render(style.IconStop)
-	}
-
-	var volumeIndicator string
-	var volumeIndicatorWidth int
-	if style.VolumeIndicatorWidth > 0 && m.width > style.VolumeIndicatorAutohide {
-		var volumeIcon string
-		if m.volume <= 0 {
-			volumeIcon = style.IconVolumeOff
-		} else if m.volume < 0.1 {
-			volumeIcon = style.IconVolumeLow
-		} else if m.volume < 0.5 {
-			volumeIcon = style.IconVolumeMid
-		} else {
-			volumeIcon = style.IconVolumeHigh
-		}
-		volumeIndicator = " " + volumeIcon + " " + m.volumeBar.ViewAs(m.volume)
-		volumeIndicatorWidth = lipgloss.Width(volumeIndicator)
-	}
-
-	m.progress.Width = m.width - volumeIndicatorWidth - 9
-	progressRow := style.TrackProgressStyle.Render(m.progress.View())
-	progressRow = lipgloss.JoinHorizontal(lipgloss.Top, playButton, progressRow, volumeIndicator)
-
-	var titleBlock string
-	if !m.help.ShowAll {
-		var trackTitle string
-		if m.track.Available {
-			trackTitle = style.TrackTitleStyle.Render(m.track.Title)
-		} else {
-			trackTitle = style.TrackTitleStyle.Strikethrough(true).Render(m.track.Title)
-		}
-
-		trackVersion := style.TrackVersionStyle.Render(" " + m.track.Version)
-		trackTitle = lipgloss.JoinHorizontal(lipgloss.Top, trackTitle, trackVersion)
-
-		durTotal := time.Millisecond * time.Duration(m.track.DurationMs)
-		durEllapsed := time.Millisecond * time.Duration(float64(m.track.DurationMs)*m.progress.Percent())
-		trackTime := style.TrackVersionStyle.Render(fmt.Sprintf("%02d:%02d/%02d:%02d",
-			int(durEllapsed.Minutes()),
-			int(durEllapsed.Seconds())%60,
-			int(durTotal.Minutes()),
-			int(durTotal.Seconds())%60,
-		))
-
-		var trackLike string
-		if (*m.likesMap)[m.track.Id] {
-			trackLike = style.IconLiked + " "
-		} else {
-			trackLike = style.IconNotLiked + " "
-		}
-
-		var repeatBadge string
-		switch m.repeatMode {
-		case "all":
-			repeatBadge = style.AccentTextStyle.Render("🔁 ALL") + "  "
-		case "one":
-			repeatBadge = style.AccentTextStyle.Render("🔂 ONE") + "  "
-		}
-
-		trackAddInfo := style.TrackAddInfoStyle.Render(repeatBadge + trackLike + trackTime)
-		addInfoLen := lipgloss.Width(trackAddInfo)
-		maxLen := m.Width() - addInfoLen - 4
-		stl := lipgloss.NewStyle().MaxWidth(maxLen - 1)
-
-		trackTitleLen := lipgloss.Width(trackTitle)
-		if trackTitleLen > maxLen {
-			trackTitle = stl.Render(trackTitle) + "…"
-		} else if trackTitleLen < maxLen {
-			trackTitle += strings.Repeat(" ", maxLen-trackTitleLen)
-		}
-
-		trackArtist := style.TrackArtistStyle.Render(helpers.ArtistList(m.track.Artists))
-		trackArtistLen := lipgloss.Width(trackArtist)
-		if trackArtistLen > maxLen {
-			trackArtist = stl.Render(trackArtist) + "…"
-		} else if trackArtistLen < maxLen {
-			trackArtist += strings.Repeat(" ", maxLen-trackArtistLen)
-		}
-
-		trackTitle = lipgloss.NewStyle().Width(m.width - lipgloss.Width(trackAddInfo) - 4).Render(trackTitle)
-		trackHeader := lipgloss.JoinHorizontal(lipgloss.Top, trackTitle, trackAddInfo)
-		titleBlock = lipgloss.JoinVertical(lipgloss.Left, trackHeader, trackArtist)
-	}
-
-	var sections []string
-	if titleBlock != "" {
-		sections = append(sections, titleBlock, "")
-	}
-	sections = append(sections, progressRow)
-
-	if m.showLyrics {
-		sections = append(sections, "", m.renderLyrics())
-	}
-
-	if m.showError && !config.Current.SuppressErrors {
-		errText := "Error: " + m.errorText + "; -> " + log.Location()
-		maxLen := m.Width() - 4
-		if lipgloss.Width(errText) > maxLen {
-			errText = lipgloss.NewStyle().MaxWidth(maxLen-1).Render(errText) + "…"
-		}
-		sections = append(sections, "", style.ErrorTextStyle.Render(errText))
-	}
-
-	sections = append(sections, "", m.help.View(m.helpMap))
-	return style.SafeBox(style.TrackBoxStyle, m.width, 0, lipgloss.JoinVertical(lipgloss.Left, sections...))
+	return m.ViewBentoPlayer(m.width)
 }
 
 func (m *Model) ViewCompact() string {
@@ -323,115 +210,234 @@ func (m *Model) ViewCompact() string {
 		Render(content)
 }
 
-func (m *Model) ViewHeroCard(width, height int, coverLines []string) string {
-	innerW := width - style.SideBoxStyle.GetHorizontalFrameSize()
-	innerH := height - style.SideBoxStyle.GetVerticalFrameSize()
-	if innerW < 10 {
-		innerW = 10
-	}
-	if innerH < 10 {
-		innerH = 10
+func (m *Model) ViewBentoPlayer(width int) string {
+	innerW := width - 2
+	if innerW < 20 {
+		innerW = 20
 	}
 
-	var (
-		coverBlock string
-		coverH     int
-	)
-	if len(coverLines) > 0 {
-		coverBlock = strings.Join(coverLines, "\n")
-		coverH = len(coverLines)
-	} else {
-		coverBlock = lipgloss.NewStyle().
-			Width(innerW - 2).
-			Height(8).
-			Align(lipgloss.Center, lipgloss.Center).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(style.BorderColor).
-			Render("♪ No Cover ♪")
-		coverH = 10
-	}
-
-	var statusPill string
+	var playIcon string
 	if m.IsPlaying() {
-		statusPill = style.ActiveButtonStyle.Padding(0, 1).Render("▶ PLAYING")
+		playIcon = style.AccentTextStyle.Bold(true).Render("►")
 	} else {
-		statusPill = style.ButtonStyle.Padding(0, 1).Render("⏸ PAUSED")
+		playIcon = style.TrackVersionStyle.Render("❚❚")
 	}
 
-	switch m.repeatMode {
-	case "all":
-		statusPill += "  " + style.AccentTextStyle.Render("[🔁 ALL]")
-	case "one":
-		statusPill += "  " + style.AccentTextStyle.Render("[🔂 ONE]")
-	}
-
-	if (*m.likesMap)[m.track.Id] {
-		statusPill += "  " + style.IconLiked
-	}
-
-	title := style.TrackTitleStyle.Bold(true).Render(m.track.Title)
-	if m.track.Version != "" {
-		title += " " + style.TrackVersionStyle.Render(m.track.Version)
-	}
-	if lipgloss.Width(title) > innerW-2 {
-		title = lipgloss.NewStyle().MaxWidth(innerW-3).Render(title) + "…"
-	}
-
-	artist := style.TrackArtistStyle.Render(helpers.ArtistList(m.track.Artists))
-	if lipgloss.Width(artist) > innerW-2 {
-		artist = lipgloss.NewStyle().MaxWidth(innerW-3).Render(artist) + "…"
-	}
-
-	var albumInfo string
-	if len(m.track.Albums) > 0 {
-		albumInfo = style.TrackVersionStyle.Render("Album: " + m.track.Albums[0].Title)
-		if lipgloss.Width(albumInfo) > innerW-2 {
-			albumInfo = lipgloss.NewStyle().MaxWidth(innerW-3).Render(albumInfo) + "…"
+	var trackDesc string
+	if m.IsStoped() || m.track.Title == "" {
+		trackDesc = style.TrackVersionStyle.Render("Nothing playing")
+	} else {
+		title := m.track.Title
+		artist := helpers.ArtistList(m.track.Artists)
+		album := ""
+		if len(m.track.Albums) > 0 && m.track.Albums[0].Title != "" {
+			album = " (" + m.track.Albums[0].Title + ")"
 		}
+		trackDesc = style.TrackTitleStyle.Bold(true).Render(title) +
+			style.TrackArtistStyle.Render(" — "+artist) +
+			style.TrackVersionStyle.Render(album)
+	}
+
+	var badges []string
+	if m.repeatMode == "all" {
+		badges = append(badges, style.AccentTextStyle.Render("↻ ALL"))
+	} else if m.repeatMode == "one" {
+		badges = append(badges, style.AccentTextStyle.Render("↻ ONE"))
+	}
+	if config.Current.Crossfade {
+		badges = append(badges, style.TrackVersionStyle.Render("⇄ FADE"))
+	}
+	volBar := style.RenderThinProgress(8, m.volume)
+	volText := fmt.Sprintf("VOL %s %d%%", volBar, int(m.volume*100))
+	badges = append(badges, style.TrackVersionStyle.Render(volText))
+	rightMeta := strings.Join(badges, "   ")
+
+	leftMax := innerW - lipgloss.Width(rightMeta) - 6
+	if leftMax > 6 && lipgloss.Width(trackDesc) > leftMax {
+		trackDesc = lipgloss.NewStyle().MaxWidth(leftMax-2).Render(trackDesc) + ".."
+	}
+	leftPart := "  " + playIcon + "  " + trackDesc
+	pad1 := innerW - lipgloss.Width(leftPart) - lipgloss.Width(rightMeta) - 2
+	if pad1 < 1 {
+		pad1 = 1
+	}
+	line1 := leftPart + strings.Repeat(" ", pad1) + rightMeta
+
+	durTotal := time.Millisecond * time.Duration(m.track.DurationMs)
+	durEllapsed := time.Millisecond * time.Duration(float64(m.track.DurationMs)*m.progress.Percent())
+	tLeft := style.TrackVersionStyle.Render(fmt.Sprintf("%02d:%02d", int(durEllapsed.Minutes()), int(durEllapsed.Seconds())%60))
+	tRight := style.TrackVersionStyle.Render(fmt.Sprintf("%02d:%02d", int(durTotal.Minutes()), int(durTotal.Seconds())%60))
+
+	barW := innerW - lipgloss.Width(tLeft) - lipgloss.Width(tRight) - 8
+	if barW < 6 {
+		barW = 6
+	}
+	progBar := style.RenderThinProgress(barW, m.progress.Percent())
+	line2 := "  " + tLeft + "  " + progBar + "  " + tRight
+
+	body := line1 + "\n" + line2
+	return style.RenderTitledBox("", "", width, 4, false, body)
+}
+
+func (m *Model) ViewTriplePlayer(width int) string {
+	innerW := width - 2
+	if innerW < 20 {
+		innerW = 20
+	}
+
+	var playIcon string
+	if m.IsPlaying() {
+		playIcon = style.AccentTextStyle.Bold(true).Render("►")
+	} else {
+		playIcon = style.TrackVersionStyle.Render("❚❚")
 	}
 
 	durTotal := time.Millisecond * time.Duration(m.track.DurationMs)
 	durEllapsed := time.Millisecond * time.Duration(float64(m.track.DurationMs)*m.progress.Percent())
-	timeStr := fmt.Sprintf("%02d:%02d / %02d:%02d",
-		int(durEllapsed.Minutes()),
-		int(durEllapsed.Seconds())%60,
-		int(durTotal.Minutes()),
-		int(durTotal.Seconds())%60,
-	)
+	tLeft := style.TrackVersionStyle.Render(fmt.Sprintf("%02d:%02d", int(durEllapsed.Minutes()), int(durEllapsed.Seconds())%60))
+	tRight := style.TrackVersionStyle.Render(fmt.Sprintf("%02d:%02d", int(durTotal.Minutes()), int(durTotal.Seconds())%60))
 
-	m.progress.Width = innerW - 4
-	progView := style.TrackProgressStyle.Padding(0).Render(m.progress.View())
-
-	volStr := fmt.Sprintf("Volume: %d%%", int(m.volume*100))
-
-	headerBadge := style.AccentTextStyle.Bold(true).Render("♫ YAMUSIC STUDIO")
-
-	items := []string{
-		headerBadge,
-		"",
-		coverBlock,
-		"",
-		title,
-		artist,
+	likeMark := " "
+	if !m.IsStoped() && (*m.likesMap)[m.track.Id] {
+		likeMark = style.AccentTextStyle.Bold(true).Render("★")
 	}
-	if albumInfo != "" {
-		items = append(items, albumInfo)
+	var rptMark string
+	switch m.repeatMode {
+	case "all":
+		rptMark = style.AccentTextStyle.Render("↻") + " "
+	case "one":
+		rptMark = style.AccentTextStyle.Render("↻1") + " "
 	}
-	items = append(items,
-		"",
-		statusPill,
-		"",
-		timeStr,
-		progView,
-		volStr,
-	)
+	volStr := style.TrackVersionStyle.Render(fmt.Sprintf("VOL %d%%", int(m.volume*100)))
 
-	if m.showLyrics && innerH > coverH+14 {
-		items = append(items, "", m.renderLyrics())
+	rightPart := likeMark + "  " + rptMark + volStr
+
+	var titlePart string
+	if m.IsStoped() || m.track.Title == "" {
+		titlePart = style.TrackVersionStyle.Render("Nothing playing")
+	} else {
+		raw := m.track.Title + " — " + helpers.ArtistList(m.track.Artists)
+		maxTitle := innerW / 3
+		if maxTitle < 16 {
+			maxTitle = 16
+		}
+		if lipgloss.Width(raw) > maxTitle {
+			raw = lipgloss.NewStyle().MaxWidth(maxTitle-2).Render(raw) + ".."
+		}
+		titlePart = style.TrackTitleStyle.Bold(true).Render(raw)
 	}
 
-	cardContent := lipgloss.JoinVertical(lipgloss.Center, items...)
-	return style.SafeBox(style.SideBoxStyle, width, height, cardContent)
+	leftPart := " " + playIcon + "  " + titlePart
+
+	barW := innerW - lipgloss.Width(leftPart) - lipgloss.Width(tLeft) - lipgloss.Width(tRight) - lipgloss.Width(rightPart) - 9
+	if barW < 6 {
+		barW = 6
+	}
+	progBar := style.RenderThinProgress(barW, m.progress.Percent())
+
+	line := leftPart + "   " + tLeft + " " + progBar + " " + tRight + "   " + rightPart
+	return style.RenderTitledBox("", "", width, 3, false, line)
+}
+
+func (m *Model) ShowLyrics() bool {
+	return m.showLyrics
+}
+
+func wrapLyricsLine(s string, maxW int) []string {
+	if maxW < 8 {
+		maxW = 8
+	}
+	if lipgloss.Width(s) <= maxW {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var res []string
+	cur := words[0]
+	for _, w := range words[1:] {
+		if lipgloss.Width(cur+" "+w) <= maxW {
+			cur += " " + w
+		} else {
+			res = append(res, cur)
+			cur = w
+		}
+	}
+	res = append(res, cur)
+	return res
+}
+
+func (m *Model) RenderLyricsPanel(width, maxLines int) string {
+	if maxLines < 3 {
+		maxLines = 3
+	}
+	if m.IsStoped() || m.track.Id == "" {
+		return style.TrackVersionStyle.Render("  No track playing")
+	}
+	if !m.track.LyricsInfo.HasAvailableSyncLyrics || len(m.lyrics) == 0 {
+		return style.TrackVersionStyle.Render("  No synced lyrics available")
+	}
+
+	posMs := int(m.Position().Milliseconds())
+	curIdx := 0
+	for idx, line := range m.lyrics {
+		if line.Timestamp > posMs-600 {
+			if idx > 0 {
+				curIdx = idx - 1
+			}
+			break
+		}
+		curIdx = idx
+	}
+
+	type vLine struct {
+		text string
+		isCur bool
+	}
+	wrapW := width - 4
+	if wrapW < 10 {
+		wrapW = 10
+	}
+
+	var all []vLine
+	curVisualIdx := 0
+	for i, l := range m.lyrics {
+		txt := strings.TrimSpace(l.Line)
+		if txt == "" {
+			txt = "· · ·"
+		}
+		if i == curIdx {
+			curVisualIdx = len(all)
+		}
+		for _, wl := range wrapLyricsLine(txt, wrapW) {
+			all = append(all, vLine{text: wl, isCur: i == curIdx})
+		}
+	}
+
+	half := maxLines / 2
+	start := curVisualIdx - half
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxLines
+	if end > len(all) {
+		end = len(all)
+		start = end - maxLines
+		if start < 0 {
+			start = 0
+		}
+	}
+
+	var out []string
+	for i := start; i < end; i++ {
+		if all[i].isCur {
+			out = append(out, "  "+style.AccentTextStyle.Bold(true).Render(all[i].text))
+		} else {
+			out = append(out, "  "+style.TrackVersionStyle.Render(all[i].text))
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func (m *Model) Update(message tea.Msg) (*Model, tea.Cmd) {

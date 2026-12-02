@@ -12,12 +12,14 @@ import (
 	"github.com/dece2183/yamusic-tui/ui/components/tracker"
 	"github.com/dece2183/yamusic-tui/ui/components/tracklist"
 	"github.com/dece2183/yamusic-tui/ui/style"
+	"github.com/muesli/termenv"
 )
 
 func TestCompactLayoutExactBounds(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.TrueColor)
 	_ = config.InitialLoad()
 	style.Apply(config.Current.Style)
-	config.Current.Layout = "compact"
+	config.Current.Layout = "bento"
 	config.Current.ShowCover = true
 
 	likes := map[string]bool{"1": true}
@@ -73,15 +75,23 @@ func TestCompactLayoutExactBounds(t *testing.T) {
 		},
 	})
 
-	out := m.viewCompact()
-	lines := strings.Split(out, "\n")
-	if len(lines) > m.height {
-		t.Fatalf("compact height overflow: got %d lines, max %d", len(lines), m.height)
-	}
-	for i, l := range lines {
-		w := lipgloss.Width(l)
-		if w > m.width {
-			t.Fatalf("line %d width overflow: got %d, max %d; line=%q", i, w, m.width, l)
+	for _, tc := range []struct {
+		name   string
+		render func() string
+	}{
+		{"bento", m.viewBento},
+		{"triple", m.viewTriple},
+	} {
+		out := tc.render()
+		lines := strings.Split(out, "\n")
+		if len(lines) > m.height {
+			t.Fatalf("%s height overflow: got %d lines, max %d", tc.name, len(lines), m.height)
+		}
+		for i, l := range lines {
+			w := lipgloss.Width(l)
+			if w > m.width {
+				t.Fatalf("%s line %d width overflow: got %d, max %d; line=%q", tc.name, i, w, m.width, l)
+			}
 		}
 	}
 }

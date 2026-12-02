@@ -10,9 +10,12 @@ A modern, fast, and feature-rich Yandex Music TUI player tailored for Linux and 
 
 ## ✨ Features
 
-- 🎨 **Dynamic Omarchy Theme Sync**: Automatically synchronizes UI colors with your active Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`).
-- 🖥️ **Clean Tabular Interface**: Top sliding playlist/wave tabs, left album cover & track showcase panel, full-height dense track table, and bottom status bar without visual clutter.
-- 🖼️ **HD Sixel Album Cover Art**: Dynamic per-monitor cell-bounded Sixel rendering (`TIOCGWINSZ`) with automatic 24-bit TrueColor ANSI fallback.
+- 🎨 **Dynamic Omarchy Theme Sync**: Automatically synchronizes UI colors with your active Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`), highlighting only active panels, tracks, and progress bars.
+- 🖥️ **2 Modern UI Layouts** (Switch on the fly with <kbd>F2</kbd> / <kbd>Ctrl</kbd>+<kbd>L</kbd>):
+  - **Modern Bento (`bento`)**: Rounded panels with embedded titles, vertical library sidebar, left-aligned Now Playing card with HD Sixel cover, clean borderless-column tracklist, and sleek thin progress bar.
+  - **Triple Column (`triple`)**: 3-pane layout (`Library` | `Tracks` | `[Wave] / [Lyrics]`) with <kbd>Tab</kbd> switching between Wave Tuning + cover and full-height word-wrapped synced lyrics.
+- 🖼️ **Flicker-Free HD Sixel Album Cover Art**: Dynamic per-monitor cell-bounded Sixel overlay (`TIOCGWINSZ`) with automatic 24-bit TrueColor ANSI fallback.
+- 🔍 **Search Mood Waves**: Search results automatically include matching My Wave stations by mood/query (via `/search/instant/mixed`).
 - 🌊 **Моя Волна (My Wave) & Rotor v2**:
   - Filter radio stream by **Mood** (*Calm*, *Energetic*, *Happy*, *Sad*).
   - Filter by **Diversity** (*Favorite*, *Discover*, *Popular*, *Default*).
@@ -34,6 +37,8 @@ A modern, fast, and feature-rich Yandex Music TUI player tailored for Linux and 
 ### Global & Player Controls
 | Key | Action |
 | --- | --- |
+| <kbd>F2</kbd> / <kbd>Ctrl</kbd> + <kbd>L</kbd> | Switch UI layout (`bento` ⇄ `triple`) |
+| <kbd>Tab</kbd> | Switch right panel (`Wave` ⇄ `Lyrics` in `triple`) |
 | <kbd>Space</kbd> | Play / Pause |
 | <kbd>→</kbd> | Next track |
 | <kbd>←</kbd> | Previous track |

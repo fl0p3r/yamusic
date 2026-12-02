@@ -1,6 +1,7 @@
 package tracklist
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/dece2183/yamusic-tui/config"
@@ -68,6 +69,11 @@ func New(p *tea.Program, likesMap *map[string]bool, cacheMap *map[string]bool) *
 	m.list.Paginator.KeyMap.NextPage.SetEnabled(false)
 	m.list.Paginator.KeyMap.PrevPage.SetEnabled(false)
 	m.list.SetShowHelp(false)
+	m.list.SetShowTitle(false)
+	m.list.SetShowStatusBar(false)
+	m.list.SetShowPagination(false)
+	m.list.SetShowFilter(false)
+	m.list.Styles.TitleBar = lipgloss.NewStyle()
 
 	m.help.Ellipsis = "…"
 	m.help.Styles.FullDesc = m.help.Styles.FullDesc.PaddingRight(1)
@@ -113,47 +119,105 @@ func (m *Model) View() string {
 	m.list.SetShowStatusBar(false)
 	header := m.renderCompactHeader(m.width)
 	headerH := lipgloss.Height(header)
-	listH := m.height - headerH
+
+	footer := ""
+	footerH := 0
+	if m.height >= 8 {
+		footer = m.renderQueueFooter(m.width)
+		footerH = 1
+	}
+
+	listH := m.height - headerH - footerH
 	if listH < 2 {
 		listH = 2
 	}
 	m.list.SetHeight(listH)
 	m.list.SetWidth(m.width)
 	listView := m.list.View()
-	content := lipgloss.JoinVertical(lipgloss.Left, header, listView)
-	return lipgloss.NewStyle().Width(m.width).MaxWidth(m.width).Height(m.height).Render(content)
+
+	if footer != "" {
+		// Pad listView if shorter than listH so footer sticks to bottom
+		listLines := strings.Split(listView, "\n")
+		for len(listLines) < listH {
+			listLines = append(listLines, "")
+		}
+		if len(listLines) > listH {
+			listLines = listLines[:listH]
+		}
+		return header + "\n" + strings.Join(listLines, "\n") + "\n" + footer
+	}
+
+	return header + "\n" + listView
+}
+
+func (m *Model) renderQueueFooter(width int) string {
+	litems := m.list.Items()
+	totalMs := 0
+	for _, it := range litems {
+		if ti, ok := it.(Item); ok && ti.Track != nil {
+			totalMs += ti.Track.DurationMs
+		}
+	}
+	mins := totalMs / 60000
+	var info string
+	if mins > 0 {
+		info = fmt.Sprintf("  Queue: %d items · %d min", len(litems), mins)
+	} else {
+		info = fmt.Sprintf("  Queue: %d items", len(litems))
+	}
+	return style.TrackVersionStyle.MaxWidth(width).Render(info)
 }
 
 func (m *Model) renderCompactHeader(width int) string {
-	sep := style.TrackVersionStyle.Render("│")
-	remWidth := width - 30
-	if remWidth < 20 {
-		remWidth = 20
+	showAlbum := width >= 82
+	fixedW := 19
+	if showAlbum {
+		fixedW = 21
 	}
-	titleW := remWidth * 42 / 100
-	artistW := remWidth * 28 / 100
-	albumW := remWidth - titleW - artistW
+	remWidth := width - fixedW
+	if remWidth < 16 {
+		remWidth = 16
+	}
 
-	colNum := " №  "
-	colTitle := "TITLE"
-	if pad := titleW - lipgloss.Width(colTitle); pad > 0 {
-		colTitle += strings.Repeat(" ", pad)
+	var titleW, artistW, albumW int
+	if showAlbum {
+		titleW = remWidth * 44 / 100
+		artistW = remWidth * 28 / 100
+		albumW = remWidth - titleW - artistW
+	} else {
+		titleW = remWidth * 58 / 100
+		artistW = remWidth - titleW
 	}
-	colArtist := "ARTIST"
-	if pad := artistW - lipgloss.Width(colArtist); pad > 0 {
-		colArtist += strings.Repeat(" ", pad)
-	}
-	colAlbum := "ALBUM"
-	if pad := albumW - lipgloss.Width(colAlbum); pad > 0 {
-		colAlbum += strings.Repeat(" ", pad)
-	}
-	colMeta := " TIME  │ * "
 
-	hdr := "   " + sep + colNum + sep + " " + colTitle + " " + sep + " " + colArtist + " " + sep + " " + colAlbum + " " + sep + colMeta
-	line := strings.Repeat("─", width)
-	return lipgloss.NewStyle().MaxWidth(width).Bold(true).Foreground(style.InactiveTextColor).Render(hdr) +
+	padCol := func(s string, w int) string {
+		if w <= 0 {
+			return ""
+		}
+		if lipgloss.Width(s) > w {
+			return lipgloss.NewStyle().MaxWidth(w).Render(s)
+		}
+		return s + strings.Repeat(" ", w-lipgloss.Width(s))
+	}
+
+	var cols string
+	if showAlbum {
+		cols = padCol("TITLE", titleW) + "  " + padCol("ARTIST", artistW) + "  " + padCol("ALBUM", albumW)
+	} else {
+		cols = padCol("TITLE", titleW) + "  " + padCol("ARTIST", artistW)
+	}
+
+	hdr := "  #   " + cols + "  TIME   ★ "
+	line := " " + strings.Repeat("─", maxInt(1, width-2)) + " "
+	return lipgloss.NewStyle().MaxWidth(width).Foreground(style.InactiveTextColor).Bold(true).Render(hdr) +
 		"\n" +
 		lipgloss.NewStyle().MaxWidth(width).Foreground(style.BorderColor).Render(line)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (m *Model) Update(message tea.Msg) (*Model, tea.Cmd) {
@@ -265,15 +329,15 @@ func (m *Model) Select(index int) {
 
 func (m *Model) SetSize(w, h int) {
 	m.width = w
-	m.help.Width = m.width - 4
-	m.list.SetWidth(m.width - 6)
+	m.help.Width = m.width - 2
+	m.list.SetWidth(m.width)
 	m.SetHeight(h)
 }
 
 func (m *Model) SetWidth(w int) {
 	m.width = w
-	m.help.Width = m.width - 4
-	m.list.SetWidth(m.width - 6)
+	m.help.Width = m.width - 2
+	m.list.SetWidth(m.width)
 }
 
 func (m *Model) Width() int {

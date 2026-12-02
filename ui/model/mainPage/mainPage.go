@@ -30,6 +30,18 @@ type CoverLoadedMsg struct {
 	Data *coverRenderData
 }
 
+type drawSixelMsg struct {
+	seq uint64
+}
+
+func (m *Model) scheduleSixelDraw() tea.Cmd {
+	m.sixelSeq++
+	seq := m.sixelSeq
+	return tea.Tick(25*time.Millisecond, func(time.Time) tea.Msg {
+		return drawSixelMsg{seq: seq}
+	})
+}
+
 type Model struct {
 	program       *tea.Program
 	client        *api.YaMusicClient
@@ -60,6 +72,11 @@ type Model struct {
 
 	likedTracksMap  map[string]bool
 	cachedTracksMap map[string]bool
+
+	focusPanel  int // 0 = tracklist, 1 = library
+	rightTab    int // 0 = wave, 1 = lyrics (in triple layout)
+	showAllKeys bool
+	sixelSeq    uint64
 }
 
 // mainpage.Model constructor.
@@ -117,17 +134,38 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case LoadingMsg:
 		m.isLoading = false
-		return m, model.Cmd(playlist.CURSOR_UP)
+		return m, tea.Batch(model.Cmd(playlist.CURSOR_UP), m.scheduleSixelDraw())
 
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
-		return m, tea.ClearScreen
+		return m, tea.Batch(tea.ClearScreen, m.scheduleSixelDraw())
+
+	case drawSixelMsg:
+		if msg.seq != m.sixelSeq {
+			return m, nil
+		}
+		if !m.isLoading && !m.showAllKeys && !m.isWaveSettingsActive && !m.isSearchActive && !m.isAddPlaylistActive && !m.isRenamePlaylistActive {
+			if m.coverData != nil && m.coverData.sixel != "" {
+				if row, col := m.coverPosition(); row > 0 && col > 0 {
+					fmt.Fprintf(os.Stdout, "\x1b[s\x1b[%d;%dH%s\x1b[u", row, col, m.coverData.sixel)
+				}
+			}
+		}
+		return m, nil
 
 	case tea.KeyMsg:
 		controls := config.Current.Controls
 		keypress := msg.String()
 
 		switch {
+		case keypress == "f2" || keypress == "ctrl+l":
+			return m, tea.Batch(m.toggleLayout(), m.scheduleSixelDraw())
+		case keypress == "tab" && config.Current.Layout == "triple" && !m.isSearchActive && !m.isAddPlaylistActive && !m.isRenamePlaylistActive && !m.isWaveSettingsActive:
+			m.rightTab = (m.rightTab + 1) % 2
+			if m.rightTab == 0 {
+				return m, m.scheduleSixelDraw()
+			}
+			return m, nil
 		case controls.Quit.Contains(keypress):
 			return m, tea.Quit
 		case m.isWaveSettingsActive:
@@ -140,13 +178,27 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.inputDialog, cmd = m.inputDialog.Update(message)
 			cmds = append(cmds, cmd)
 		case controls.ShowAllKeys.Contains(keypress):
-			m.playlists, cmd = m.playlists.Update(message)
-			cmds = append(cmds, cmd)
-			m.tracklist, cmd = m.tracklist.Update(message)
-			cmds = append(cmds, cmd)
+			m.showAllKeys = !m.showAllKeys
+			if !m.showAllKeys {
+				return m, tea.Batch(tea.ClearScreen, m.scheduleSixelDraw())
+			}
+			return m, tea.ClearScreen
+		case m.showAllKeys && controls.Cancel.Contains(keypress):
+			m.showAllKeys = false
+			return m, tea.Batch(tea.ClearScreen, m.scheduleSixelDraw())
+		case controls.PlayerToggleLyrics.Contains(keypress) && !m.isSearchActive && !m.isAddPlaylistActive && !m.isRenamePlaylistActive && !m.isWaveSettingsActive:
 			m.tracker, cmd = m.tracker.Update(message)
 			cmds = append(cmds, cmd)
-			cmds = append(cmds, tea.ClearScreen)
+			if config.Current.Layout == "triple" {
+				if m.tracker.ShowLyrics() {
+					m.rightTab = 1
+				} else {
+					m.rightTab = 0
+					cmds = append(cmds, m.scheduleSixelDraw())
+				}
+			} else {
+				cmds = append(cmds, m.scheduleSixelDraw())
+			}
 			return m, tea.Batch(cmds...)
 		case controls.Reload.Contains(keypress):
 			m.isLoading = true
@@ -172,6 +224,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case playlist.Control:
 		switch msg {
 		case playlist.CURSOR_UP, playlist.CURSOR_DOWN:
+			m.focusPanel = 1
 			selectedPlaylist := m.playlists.SelectedItem()
 			if selectedPlaylist == nil {
 				break
@@ -192,6 +245,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.indicateCurrentTrackPlaying(true)
 
 			m.tracklist.Shufflable = (selectedPlaylist.Kind != playlist.NONE && selectedPlaylist.Kind != playlist.MYWAVE && len(selectedPlaylist.Tracks) > 0)
+			cmds = append(cmds, m.scheduleSixelDraw())
 		case playlist.RENAME:
 			selectedPlaylist := m.playlists.SelectedItem()
 			if selectedPlaylist.Kind < playlist.USER {
@@ -211,14 +265,16 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tracklist.Control:
 		switch msg {
 		case tracklist.PLAY:
+			m.focusPanel = 0
 			cmd = m.playSelected()
 			cmds = append(cmds, cmd)
 		case tracklist.CURSOR_UP, tracklist.CURSOR_DOWN:
+			m.focusPanel = 0
 			currentPlaylist := m.playlists.SelectedItem()
 			cursorIndex := m.tracklist.Index()
 			currentPlaylist.SelectedTrack = cursorIndex
 			cmd = m.playlists.SetItem(m.playlists.Index(), currentPlaylist)
-			cmds = append(cmds, cmd)
+			cmds = append(cmds, cmd, m.scheduleSixelDraw())
 		case tracklist.LIKE:
 			if !m.albumListActive() {
 				cmd = m.likeSelectedTrack()
@@ -351,12 +407,15 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.addPlaylistControl(msg)
 			cmds = append(cmds, cmd)
 		}
+		if !m.isSearchActive && !m.isAddPlaylistActive {
+			cmds = append(cmds, m.scheduleSixelDraw())
+		}
 
 	// input dialog control update
 	case input.Control:
 		m.isRenamePlaylistActive = false
 		cmd = m.renamePlaylistControl(msg)
-		cmds = append(cmds, cmd)
+		cmds = append(cmds, cmd, m.scheduleSixelDraw())
 
 	// wave settings dialog update
 	case waveDialog.Control:
@@ -365,13 +424,14 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.applyWaveSettings()
 			cmds = append(cmds, cmd)
 		}
-		cmds = append(cmds, tea.ClearScreen)
+		cmds = append(cmds, tea.ClearScreen, m.scheduleSixelDraw())
 
 	// cover loaded update
 	case CoverLoadedMsg:
 		m.coverData = msg.Data
 		if m.coverData != nil {
 			m.playlists.CoverLines = m.coverData.playlistLines(style.SidePanelWidth)
+			cmds = append(cmds, m.scheduleSixelDraw())
 		} else {
 			m.playlists.CoverLines = nil
 		}
@@ -407,7 +467,9 @@ func (m *Model) View() string {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.spinner.View())
 	}
 
-	if m.isWaveSettingsActive {
+	if m.showAllKeys {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.renderHelpModal())
+	} else if m.isWaveSettingsActive {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.waveDialog.View())
 	} else if m.isSearchActive || m.isAddPlaylistActive {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.searchDialog.View())
@@ -415,79 +477,341 @@ func (m *Model) View() string {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.inputDialog.View())
 	}
 
-	return m.viewCompact()
+	if config.Current.Layout == "triple" {
+		return m.viewTriple()
+	}
+	return m.viewBento()
 }
 
-func (m *Model) viewCompact() string {
-	topTabs := m.renderPlaylistTabs(m.width)
-	topH := lipgloss.Height(topTabs)
-
-	m.tracker.SetWidth(m.width)
-	trackerView := m.tracker.ViewCompact()
-	trackerH := lipgloss.Height(trackerView)
-
-	contentH := m.height - topH - trackerH
-	if contentH < 6 {
-		contentH = 6
-	}
-
-	var middleView string
-	if config.Current.ShowCover && m.width >= 80 && contentH >= 12 {
-		coverW := 32
-		if m.width >= 120 {
-			coverW = 36
-		}
-		tracklistW := m.width - coverW
-		coverPanel := m.renderCoverPanel(coverW, contentH)
-		m.tracklist.SetSize(tracklistW, contentH)
-		tracklistView := m.tracklist.View()
-		middleView = lipgloss.JoinHorizontal(lipgloss.Top, coverPanel, tracklistView)
+func (m *Model) toggleLayout() tea.Cmd {
+	if config.Current.Layout == "triple" {
+		config.Current.Layout = "bento"
 	} else {
-		m.tracklist.SetSize(m.width, contentH)
-		middleView = m.tracklist.View()
+		config.Current.Layout = "triple"
 	}
-
-	view := lipgloss.JoinVertical(lipgloss.Left, topTabs, middleView, trackerView)
-	if config.Current.ShowCover && m.width >= 80 && contentH >= 12 && m.coverData != nil {
-		view = m.coverData.injectIntoView(view)
-	}
-	return view
+	_ = config.Save()
+	m.resize(m.width, m.height)
+	return tea.ClearScreen
 }
 
-func (m *Model) renderCoverPanel(width, height int) string {
-	innerW := width - 3 // 1 left pad + 1 right pad + 1 right border
-	if innerW < 10 {
-		innerW = 10
+func (m *Model) viewBento() string {
+	playerView := m.tracker.ViewBentoPlayer(m.width)
+	playerH := lipgloss.Height(playerView)
+
+	hintLine := lipgloss.NewStyle().
+		Foreground(style.InactiveTextColor).
+		MaxWidth(m.width).
+		Render("  [Space] Play/Pause   [Ctrl+↑/↓] Library   [l] Like   [t] Lyrics   [Ctrl+F] Search   [w/W] Wave   [F2] Style   [?] Help")
+	hintH := 1
+
+	bodyH := m.height - playerH - hintH
+	if bodyH < 10 {
+		bodyH = 10
 	}
 
-	maxCoverRows := height - 7
-	if maxCoverRows > 15 {
-		maxCoverRows = 15
+	trackTitle := m.tracklist.Title
+	if trackTitle == "" {
+		trackTitle = "Tracks"
 	}
-	if maxCoverRows < 6 {
-		maxCoverRows = 6
+
+	renderRightCol := func(rw int) string {
+		if m.tracker.ShowLyrics() && bodyH >= 16 {
+			lyricsH := 7
+			tlH := bodyH - lyricsH
+			m.tracklist.SetSize(rw-2, tlH-2)
+			tlBox := style.RenderTitledBox(trackTitle, "[BENTO]", rw, tlH, m.focusPanel == 0, m.tracklist.View())
+			lyrContent := m.tracker.RenderLyricsPanel(rw-2, lyricsH-2)
+			lyrBox := style.RenderTitledBox("Lyrics", "[t]", rw, lyricsH, false, lyrContent)
+			return lipgloss.JoinVertical(lipgloss.Left, tlBox, lyrBox)
+		}
+		m.tracklist.SetSize(rw-2, bodyH-2)
+		return style.RenderTitledBox(trackTitle, "[BENTO]", rw, bodyH, m.focusPanel == 0, m.tracklist.View())
+	}
+
+	var mainRow string
+	if m.width >= 76 && !m.playlists.Hidden {
+		sideW := 28
+		if m.width >= 115 {
+			sideW = 32
+		}
+		rightW := m.width - sideW
+
+		nowPlayingH := bodyH * 46 / 100
+		if nowPlayingH < 11 {
+			nowPlayingH = 11
+		}
+		if nowPlayingH > 22 {
+			nowPlayingH = 22
+		}
+		libH := bodyH - nowPlayingH
+		if libH < 6 {
+			libH = 6
+			nowPlayingH = bodyH - libH
+		}
+
+		libContent := m.renderLibraryContent(sideW-2, libH-2)
+		libBox := style.RenderTitledBox("YAMUSIC", "", sideW, libH, m.focusPanel == 1, libContent)
+
+		nowContent := m.renderNowPlayingBento(sideW-2, nowPlayingH-2)
+		nowBox := style.RenderTitledBox("Сейчас играет", "", sideW, nowPlayingH, false, nowContent)
+
+		leftCol := lipgloss.JoinVertical(lipgloss.Left, libBox, nowBox)
+		rightCol := renderRightCol(rightW)
+
+		mainRow = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
+	} else {
+		mainRow = renderRightCol(m.width)
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left, mainRow, playerView, hintLine)
+}
+
+func (m *Model) viewTriple() string {
+	playerView := m.tracker.ViewTriplePlayer(m.width)
+	playerH := lipgloss.Height(playerView)
+
+	bodyH := m.height - playerH
+	if bodyH < 10 {
+		bodyH = 10
+	}
+
+	trackTitle := m.tracklist.Title
+	if trackTitle == "" {
+		trackTitle = "Tracks"
+	}
+
+	libW := 0
+	if m.width >= 76 && !m.playlists.Hidden {
+		libW = 22
+		if m.width >= 120 {
+			libW = 25
+		}
+	}
+
+	rightW := 0
+	if m.width >= 105 {
+		rightW = 28
+		if m.width >= 135 {
+			rightW = 32
+		}
+	}
+
+	midW := m.width - libW - rightW
+	if midW < 30 {
+		rightW = 0
+		midW = m.width - libW
+	}
+
+	var cols []string
+	if libW > 0 {
+		libContent := m.renderLibraryContent(libW-2, bodyH-2)
+		libBox := style.RenderTitledBox("Library", "", libW, bodyH, m.focusPanel == 1, libContent)
+		cols = append(cols, libBox)
+	}
+
+	m.tracklist.SetSize(midW-2, bodyH-2)
+	tlContent := m.tracklist.View()
+	tlBox := style.RenderTitledBox(trackTitle, "[F2:Style]", midW, bodyH, m.focusPanel == 0, tlContent)
+	cols = append(cols, tlBox)
+
+	if rightW > 0 {
+		rightTitle := "[Wave] Lyrics"
+		if m.rightTab == 1 {
+			rightTitle = "Wave [Lyrics]"
+		}
+		rightContent := m.renderRightPanelTriple(rightW-2, bodyH-2)
+		rightBox := style.RenderTitledBox(rightTitle, "[Tab]", rightW, bodyH, false, rightContent)
+		cols = append(cols, rightBox)
+	}
+
+	mainRow := lipgloss.JoinHorizontal(lipgloss.Top, cols...)
+	return lipgloss.JoinVertical(lipgloss.Left, mainRow, playerView)
+}
+
+func (m *Model) coverPosition() (int, int) {
+	if m.coverData == nil || !config.Current.ShowCover {
+		return 0, 0
+	}
+
+	if config.Current.Layout == "triple" {
+		if m.rightTab != 0 {
+			return 0, 0
+		}
+		bodyH := m.height - 3
+		if bodyH < 10 {
+			bodyH = 10
+		}
+		libW := 0
+		if m.width >= 76 && !m.playlists.Hidden {
+			libW = 22
+			if m.width >= 120 {
+				libW = 25
+			}
+		}
+		rightW := 0
+		if m.width >= 105 {
+			rightW = 28
+			if m.width >= 135 {
+				rightW = 32
+			}
+		}
+		midW := m.width - libW - rightW
+		if midW < 30 {
+			return 0, 0
+		}
+		if rightW == 0 {
+			return 0, 0
+		}
+		row := 2
+		col := libW + midW + 2 + m.coverData.pad
+		return row, col
+	}
+
+	// bento layout
+	if m.width < 76 || m.playlists.Hidden {
+		return 0, 0
+	}
+	bodyH := m.height - 4 - 1
+	if bodyH < 10 {
+		bodyH = 10
+	}
+	nowPlayingH := bodyH * 46 / 100
+	if nowPlayingH < 11 {
+		nowPlayingH = 11
+	}
+	if nowPlayingH > 22 {
+		nowPlayingH = 22
+	}
+	libH := bodyH - nowPlayingH
+	if libH < 6 {
+		libH = 6
+	}
+
+	row := libH + 2
+	col := 2 + m.coverData.pad
+	return row, col
+}
+
+func (m *Model) renderLibraryContent(innerW, innerH int) string {
+	if innerH < 1 || innerW < 4 {
+		return ""
+	}
+	items := m.playlists.Items()
+	if len(items) == 0 {
+		return ""
+	}
+
+	selIdx := m.playlists.Index()
+	if selIdx < 0 {
+		selIdx = 0
+	}
+	if selIdx >= len(items) {
+		selIdx = len(items) - 1
+	}
+
+	start := 0
+	if len(items) > innerH {
+		half := innerH / 2
+		start = selIdx - half
+		if start < 0 {
+			start = 0
+		}
+		if start+innerH > len(items) {
+			start = len(items) - innerH
+		}
+	}
+	end := start + innerH
+	if end > len(items) {
+		end = len(items)
+	}
+
+	var lines []string
+	for i := start; i < end; i++ {
+		it := items[i]
+		if !it.Active {
+			if it.Name == "" {
+				lines = append(lines, "")
+				continue
+			}
+			headerName := strings.TrimSuffix(it.Name, ":")
+			hdr := " ── " + headerName + " "
+			if rem := innerW - lipgloss.Width(hdr) - 1; rem > 0 {
+				hdr += strings.Repeat("─", rem)
+			}
+			lines = append(lines, style.TrackVersionStyle.MaxWidth(innerW).Render(hdr))
+			continue
+		}
+
+		prefix := "   "
+		if i == selIdx {
+			prefix = style.AccentTextStyle.Bold(true).Render(" ▸ ")
+		} else if it.Subitem {
+			prefix = "   "
+		}
+
+		name := it.Name
+		maxNameW := innerW - 4
+		if maxNameW < 4 {
+			maxNameW = 4
+		}
+		if lipgloss.Width(name) > maxNameW {
+			name = lipgloss.NewStyle().MaxWidth(maxNameW-2).Render(name) + ".."
+		}
+
+		var line string
+		if i == selIdx {
+			line = prefix + style.AccentTextStyle.Bold(true).Render(name)
+			pad := innerW - lipgloss.Width(line)
+			if pad > 0 {
+				line += strings.Repeat(" ", pad)
+			}
+			line = lipgloss.NewStyle().Background(style.PlaylistSelectionColor).Width(innerW).Render(line)
+		} else {
+			line = prefix + lipgloss.NewStyle().Foreground(style.NormalTextColor).Render(name)
+		}
+		lines = append(lines, line)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) renderNowPlayingBento(innerW, innerH int) string {
+	if innerW < 8 || innerH < 4 {
+		return ""
+	}
+	maxCoverRows := innerH - 4
+	if maxCoverRows > 13 {
+		maxCoverRows = 13
+	}
+	if maxCoverRows < 4 {
+		maxCoverRows = 4
 	}
 
 	var coverBlock string
-	if m.coverData != nil {
+	if config.Current.ShowCover && m.coverData != nil {
 		lines := m.coverData.SixelLines(innerW, maxCoverRows)
 		if len(lines) > 0 {
 			coverBlock = strings.Join(lines, "\n")
 		}
 	}
 	if coverBlock == "" {
-		placeholderH := maxCoverRows
-		if placeholderH > 10 {
-			placeholderH = 10
+		phH := maxCoverRows
+		if phH > 6 {
+			phH = 6
 		}
-		coverBlock = lipgloss.NewStyle().
-			Width(innerW - 2).
-			Height(placeholderH).
+		phW := innerW - 6
+		if phW < 10 {
+			phW = 10
+		}
+		box := lipgloss.NewStyle().
+			Width(phW).
+			Height(phH).
 			Align(lipgloss.Center, lipgloss.Center).
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(style.BorderColor).
 			Foreground(style.InactiveTextColor).
 			Render("NO COVER")
+		coverBlock = lipgloss.PlaceHorizontal(innerW, lipgloss.Center, box)
 	}
 
 	var parts []string
@@ -496,162 +820,175 @@ func (m *Model) renderCoverPanel(width, height int) string {
 	if m.tracker != nil && !m.tracker.IsStoped() {
 		track := m.tracker.CurrentTrack()
 		if track != nil && track.Title != "" {
+			likeStr := ""
+			if m.likedTracksMap[track.Id] {
+				likeStr = style.AccentTextStyle.Bold(true).Render("★")
+			}
+
+			titleMax := innerW - 4
+			if likeStr != "" {
+				titleMax -= 2
+			}
 			title := track.Title
-			if lipgloss.Width(title) > innerW {
-				title = lipgloss.NewStyle().MaxWidth(innerW-2).Render(title) + ".."
+			if lipgloss.Width(title) > titleMax {
+				title = lipgloss.NewStyle().MaxWidth(titleMax-2).Render(title) + ".."
 			}
-			artist := helpers.ArtistList(track.Artists)
-			if lipgloss.Width(artist) > innerW {
-				artist = lipgloss.NewStyle().MaxWidth(innerW-2).Render(artist) + ".."
-			}
-			parts = append(parts, "", style.TrackTitleStyle.Bold(true).Render(title), style.TrackArtistStyle.Render(artist))
-			if len(track.Albums) > 0 && track.Albums[0].Title != "" {
-				album := track.Albums[0].Title
-				if lipgloss.Width(album) > innerW {
-					album = lipgloss.NewStyle().MaxWidth(innerW-2).Render(album) + ".."
+			titleLine := "  " + style.TrackTitleStyle.Bold(true).Render(title)
+			if likeStr != "" {
+				gap := innerW - lipgloss.Width(titleLine) - 2
+				if gap < 1 {
+					gap = 1
 				}
-				parts = append(parts, style.TrackVersionStyle.Render(album))
+				titleLine += strings.Repeat(" ", gap) + likeStr
 			}
+
+			sub := helpers.ArtistList(track.Artists)
+			if len(track.Albums) > 0 && track.Albums[0].Title != "" {
+				sub += " · " + track.Albums[0].Title
+			}
+			if lipgloss.Width(sub) > innerW-3 {
+				sub = lipgloss.NewStyle().MaxWidth(innerW-5).Render(sub) + ".."
+			}
+			subLine := "  " + style.TrackArtistStyle.Render(sub)
+
+			parts = append(parts, "", titleLine, subLine)
 		}
 	}
 
-	content := lipgloss.JoinVertical(lipgloss.Center, parts...)
-	return lipgloss.NewStyle().
-		Width(width - 1).
-		MaxWidth(width).
-		Height(height).
-		Padding(1, 1, 0, 1).
-		Align(lipgloss.Center, lipgloss.Top).
-		Border(lipgloss.NormalBorder(), false, true, false, false).
-		BorderForeground(style.BorderColor).
-		Render(content)
+	return strings.Join(parts, "\n")
 }
 
-func (m *Model) renderPlaylistTabs(width int) string {
-	brand := lipgloss.NewStyle().
-		Background(style.AccentColor).
-		Foreground(style.BackgroundColor).
-		Bold(true).
-		Padding(0, 1).
-		Render("YAMUSIC")
-
-	var rightInfo []string
-	if m.tracker != nil {
-		switch m.tracker.RepeatMode() {
-		case "all":
-			rightInfo = append(rightInfo, style.AccentTextStyle.Bold(true).Render("[RPT:ALL]"))
-		case "one":
-			rightInfo = append(rightInfo, style.AccentTextStyle.Bold(true).Render("[RPT:1]"))
-		}
-		if config.Current.Crossfade {
-			rightInfo = append(rightInfo, style.TrackVersionStyle.Render("[FADE]"))
-		}
-		vol := fmt.Sprintf("[VOL:%d%%]", int(m.tracker.Volume()*100))
-		rightInfo = append(rightInfo, style.TrackVersionStyle.Render(vol))
-	}
-	rightMeta := strings.Join(rightInfo, " ")
-
-	type renderedTab struct {
-		text  string
-		width int
-		isSel bool
+func (m *Model) renderRightPanelTriple(innerW, innerH int) string {
+	if innerW < 8 || innerH < 6 {
+		return ""
 	}
 
-	items := m.playlists.Items()
-	var activeTabs []renderedTab
-	selectedPos := 0
-	tabNum := 0
-
-	for i, it := range items {
-		if !it.Active {
-			continue
-		}
-		tabNum++
-		name := strings.ToUpper(it.Name)
-		if lipgloss.Width(name) > 14 {
-			name = lipgloss.NewStyle().MaxWidth(12).Render(name) + ".."
-		}
-		label := fmt.Sprintf("%d:%s", tabNum, name)
-
-		var tabStr string
-		isSel := i == m.playlists.Index()
-		if isSel {
-			selectedPos = len(activeTabs)
-			tabStr = lipgloss.NewStyle().
-				Background(style.PlaylistSelectionColor).
-				Foreground(style.AccentColor).
-				Bold(true).
-				Padding(0, 1).
-				Render(label)
-		} else {
-			tabStr = lipgloss.NewStyle().
-				Foreground(style.InactiveTextColor).
-				Padding(0, 1).
-				Render(label)
-		}
-		activeTabs = append(activeTabs, renderedTab{
-			text:  tabStr,
-			width: lipgloss.Width(tabStr),
-			isSel: isSel,
-		})
+	maxCoverRows := innerH / 3
+	if maxCoverRows > 10 {
+		maxCoverRows = 10
+	}
+	if maxCoverRows < 4 {
+		maxCoverRows = 4
 	}
 
-	// Reserve space for brand + spacing + rightMeta + potential "< " / " >" indicators + padding(2)
-	maxTabsW := width - lipgloss.Width(brand) - lipgloss.Width(rightMeta) - 10
-	if maxTabsW < 16 {
-		maxTabsW = 16
+	var parts []string
+	if m.rightTab == 0 && config.Current.ShowCover && m.coverData != nil {
+		lines := m.coverData.SixelLines(innerW, maxCoverRows)
+		if len(lines) > 0 {
+			parts = append(parts, strings.Join(lines, "\n"))
+		}
 	}
 
-	var visibleTabs []string
-	if len(activeTabs) > 0 {
-		left := selectedPos
-		right := selectedPos
-		usedW := activeTabs[selectedPos].width
-
-		for {
-			expanded := false
-			if right+1 < len(activeTabs) && usedW+activeTabs[right+1].width <= maxTabsW {
-				right++
-				usedW += activeTabs[right].width
-				expanded = true
+	if m.tracker != nil && !m.tracker.IsStoped() {
+		track := m.tracker.CurrentTrack()
+		if track != nil && track.Title != "" {
+			title := track.Title
+			if lipgloss.Width(title) > innerW-4 {
+				title = lipgloss.NewStyle().MaxWidth(innerW-6).Render(title) + ".."
 			}
-			if left-1 >= 0 && usedW+activeTabs[left-1].width <= maxTabsW {
-				left--
-				usedW += activeTabs[left].width
-				expanded = true
+			artist := helpers.ArtistList(track.Artists)
+			if lipgloss.Width(artist) > innerW-4 {
+				artist = lipgloss.NewStyle().MaxWidth(innerW-6).Render(artist) + ".."
 			}
-			if !expanded {
-				break
+			if m.rightTab == 0 {
+				parts = append(parts, "")
 			}
-		}
-
-		if left > 0 {
-			visibleTabs = append(visibleTabs, style.TrackVersionStyle.Render("< "))
-		}
-		for i := left; i <= right; i++ {
-			visibleTabs = append(visibleTabs, activeTabs[i].text)
-		}
-		if right < len(activeTabs)-1 {
-			visibleTabs = append(visibleTabs, style.TrackVersionStyle.Render(" >"))
+			parts = append(parts, "  "+style.TrackTitleStyle.Bold(true).Render(title), "  "+style.TrackArtistStyle.Render(artist))
 		}
 	}
 
-	leftPart := brand + " " + lipgloss.JoinHorizontal(lipgloss.Center, visibleTabs...)
-	avail := width - lipgloss.Width(leftPart) - lipgloss.Width(rightMeta) - 2
-	var fullBar string
-	if avail > 0 {
-		fullBar = leftPart + strings.Repeat(" ", avail) + rightMeta
+	sep := " " + lipgloss.NewStyle().Foreground(style.BorderColor).Render(strings.Repeat("─", innerW-2))
+	parts = append(parts, sep)
+
+	usedLines := lipgloss.Height(strings.Join(parts, "\n"))
+	remH := innerH - usedLines - 1
+	if remH < 3 {
+		remH = 3
+	}
+
+	if m.rightTab == 1 {
+		parts = append(parts, m.tracker.RenderLyricsPanel(innerW, remH))
 	} else {
-		fullBar = lipgloss.NewStyle().MaxWidth(width-2).Render(leftPart)
+		mood := "all"
+		div := "default"
+		lang := "any"
+		if config.Current.Wave != nil {
+			if config.Current.Wave.Mood != "" {
+				mood = config.Current.Wave.Mood
+			}
+			if config.Current.Wave.Diversity != "" {
+				div = config.Current.Wave.Diversity
+			}
+			if config.Current.Wave.Language != "" {
+				lang = config.Current.Wave.Language
+			}
+		}
+		parts = append(parts,
+			"  "+style.AccentTextStyle.Bold(true).Render("WAVE TUNING"),
+			fmt.Sprintf("  %s  %s", style.TrackVersionStyle.Render("Mood:     "), style.TrackTitleStyle.Render(mood)),
+			fmt.Sprintf("  %s  %s", style.TrackVersionStyle.Render("Diversity:"), style.TrackTitleStyle.Render(div)),
+			fmt.Sprintf("  %s  %s", style.TrackVersionStyle.Render("Language: "), style.TrackTitleStyle.Render(lang)),
+			"",
+			"  "+style.TrackVersionStyle.Render("[W] Tune  [Tab] Lyrics"),
+		)
 	}
 
-	return lipgloss.NewStyle().
-		Padding(0, 1).
-		Border(lipgloss.NormalBorder(), false, false, true, false).
-		BorderForeground(style.BorderColor).
-		Width(width).
-		MaxWidth(width).
-		Render(fullBar)
+	return strings.Join(parts, "\n")
+}
+
+func (m *Model) renderHelpModal() string {
+	w := 68
+	if m.width-4 < w {
+		w = m.width - 4
+	}
+	if w < 36 {
+		w = 36
+	}
+
+	row := func(k, desc string) string {
+		keySt := style.AccentTextStyle.Bold(true).Render(fmt.Sprintf("  %-18s", k))
+		descSt := style.TrackTitleStyle.Render(desc)
+		return keySt + descSt
+	}
+	sec := func(title string) string {
+		return "  " + style.TrackArtistStyle.Bold(true).Render(title)
+	}
+
+	lines := []string{
+		"",
+		sec("PLAYER & PLAYBACK"),
+		row("Space", "Play / Pause"),
+		row("← / →", "Previous / Next track"),
+		row("Ctrl+← / Ctrl+→", "Seek backward / forward"),
+		row("+ / -", "Volume up / down"),
+		row("r", "Cycle repeat mode (off / all / one)"),
+		row("t", "Toggle synced lyrics"),
+		row("L", "Like / Unlike playing track"),
+		row("d / x", "Dislike & skip (in wave)"),
+		row("S", "Cache current track"),
+		"",
+		sec("LIBRARY & WAVE"),
+		row("↑ / ↓", "Navigate tracks"),
+		row("Enter", "Play selected track"),
+		row("Ctrl+↑ / Ctrl+↓", "Switch playlist / wave"),
+		row("Ctrl+f", "Search tracks, artists & mood waves"),
+		row("w / A", "Start wave on selected track / artist"),
+		row("W / Ctrl+w", "Open My Wave settings"),
+		row("l / a / Ctrl+x", "Like track / Add to playlist / Shuffle"),
+		"",
+		sec("INTERFACE"),
+		row("F2 / Ctrl+l", "Switch UI layout (Bento <-> Triple)"),
+		row("Tab", "Switch right panel (Wave <-> Lyrics in Triple)"),
+		row("? / Esc", "Toggle / Close this help"),
+		row("Ctrl+q", "Quit"),
+		"",
+	}
+
+	h := len(lines) + 2
+	if h > m.height-2 {
+		h = m.height - 2
+	}
+	return style.RenderTitledBox("Keyboard Shortcuts", "[?/Esc]", w, h, true, strings.Join(lines, "\n"))
 }
 
 //

@@ -1,6 +1,8 @@
 package style
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dece2183/yamusic-tui/config"
 )
@@ -17,6 +19,7 @@ var (
 	AccentColor            lipgloss.Color
 	ErrorColor             lipgloss.Color
 	BorderColor            lipgloss.Color
+	ActiveBorderColor      lipgloss.Color
 	BackgroundColor        lipgloss.Color
 	PlaylistSelectionColor lipgloss.Color
 	ActiveTextColor        lipgloss.Color
@@ -94,6 +97,7 @@ func Apply(style *config.Style) {
 	AccentColor = lipgloss.Color(style.Colors.Accent)
 	ErrorColor = lipgloss.Color(style.Colors.Error)
 	BorderColor = lipgloss.Color(style.Colors.Border)
+	ActiveBorderColor = AccentColor
 	BackgroundColor = lipgloss.Color(style.Colors.Background)
 	PlaylistSelectionColor = lipgloss.Color(style.Colors.PlaylistSelection)
 	ActiveTextColor = lipgloss.Color(style.Colors.ActiveText)
@@ -223,4 +227,121 @@ func SafeBox(st lipgloss.Style, targetWidth, targetHeight int, content string) s
 		s = s.Height(h)
 	}
 	return s.Render(content)
+}
+
+// RenderTitledBox draws a rounded-border box (╭─ title ─── rightBadge ─╮) with exact outer width and height.
+func RenderTitledBox(title, rightBadge string, width, height int, focused bool, content string) string {
+	if width < 4 {
+		width = 4
+	}
+	if height < 3 {
+		height = 3
+	}
+
+	bColor := BorderColor
+	tColor := TrackArtistTextColor
+	if focused {
+		bColor = ActiveBorderColor
+		tColor = AccentColor
+	}
+
+	bSt := lipgloss.NewStyle().Foreground(bColor)
+	tSt := lipgloss.NewStyle().Foreground(tColor).Bold(true)
+
+	innerW := width - 2
+	innerH := height - 2
+
+	// Build top border: ╭─ title ────── rightBadge ─╮
+	var topMiddle strings.Builder
+	usedW := 0
+
+	if title != "" {
+		maxTitleW := innerW - 4
+		if rightBadge != "" {
+			maxTitleW -= lipgloss.Width(rightBadge) + 3
+		}
+		if maxTitleW < 4 {
+			maxTitleW = 4
+		}
+		t := title
+		if lipgloss.Width(t) > maxTitleW {
+			t = lipgloss.NewStyle().MaxWidth(maxTitleW-2).Render(t) + ".."
+		}
+		topMiddle.WriteString(bSt.Render("─ "))
+		topMiddle.WriteString(tSt.Render(t))
+		topMiddle.WriteString(bSt.Render(" "))
+		usedW += 3 + lipgloss.Width(t)
+	}
+
+	rightStr := ""
+	rightW := 0
+	if rightBadge != "" && innerW-usedW > lipgloss.Width(rightBadge)+3 {
+		rightStr = bSt.Render(" ") + rightBadge + bSt.Render(" ─")
+		rightW = lipgloss.Width(rightBadge) + 3
+	}
+
+	dashCount := innerW - usedW - rightW
+	if dashCount < 0 {
+		dashCount = 0
+	}
+	topLine := bSt.Render("╭") + topMiddle.String() + bSt.Render(strings.Repeat("─", dashCount)) + rightStr + bSt.Render("╮")
+
+	// Build body lines
+	rawLines := strings.Split(content, "\n")
+	var outLines []string
+	outLines = append(outLines, topLine)
+
+	leftWall := bSt.Render("│")
+	rightWall := bSt.Render("│")
+
+	for i := 0; i < innerH; i++ {
+		var line string
+		if i < len(rawLines) {
+			line = rawLines[i]
+		}
+		lw := lipgloss.Width(line)
+		if lw > innerW {
+			line = lipgloss.NewStyle().MaxWidth(innerW).Render(line)
+			lw = lipgloss.Width(line)
+		}
+		if lw < innerW {
+			line += strings.Repeat(" ", innerW-lw)
+		}
+		outLines = append(outLines, leftWall+line+rightWall)
+	}
+
+	botLine := bSt.Render("╰" + strings.Repeat("─", innerW) + "╯")
+	outLines = append(outLines, botLine)
+
+	return strings.Join(outLines, "\n")
+}
+
+// RenderThinProgress draws a sleek thin progress bar using ━, ╸, and ─.
+func RenderThinProgress(width int, percent float64) string {
+	if width < 3 {
+		return ""
+	}
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 1 {
+		percent = 1
+	}
+
+	filled := int(float64(width) * percent)
+	if filled >= width {
+		return lipgloss.NewStyle().Foreground(AccentColor).Render(strings.Repeat("━", width))
+	}
+
+	filledStr := ""
+	if filled > 0 {
+		filledStr = lipgloss.NewStyle().Foreground(AccentColor).Render(strings.Repeat("━", filled))
+	}
+	knob := lipgloss.NewStyle().Foreground(AccentColor).Render("╸")
+	rem := width - filled - 1
+	remStr := ""
+	if rem > 0 {
+		remStr = lipgloss.NewStyle().Foreground(BorderColor).Render(strings.Repeat("─", rem))
+	}
+	return filledStr + knob + remStr
 }

@@ -15,6 +15,7 @@ type OmarchyTheme struct {
 	Selection          string
 	Muted              string
 	Background         string
+	LighterBackground  string
 	Foreground         string
 	DarkForeground     string
 	LightForeground    string
@@ -67,6 +68,8 @@ func loadOmarchyTheme() (*OmarchyTheme, error) {
 			t.Muted = val
 		case "background":
 			t.Background = val
+		case "lighter_background":
+			t.LighterBackground = val
 		case "foreground":
 			t.Foreground = val
 		case "dark_foreground":
@@ -107,14 +110,24 @@ func applyOmarchyTheme() bool {
 		ErrorColor = lipgloss.Color(theme.Red)
 	}
 	if theme.ActiveBorderColor != "" {
-		BorderColor = lipgloss.Color(theme.ActiveBorderColor)
+		ActiveBorderColor = lipgloss.Color(theme.ActiveBorderColor)
 	} else if theme.Accent != "" {
-		BorderColor = lipgloss.Color(theme.Accent)
+		ActiveBorderColor = lipgloss.Color(theme.Accent)
 	}
+
+	// Non-active borders should stay muted to avoid visual clutter
+	if theme.Muted != "" {
+		BorderColor = lipgloss.Color(theme.Muted)
+	} else if theme.DarkForeground != "" {
+		BorderColor = lipgloss.Color(theme.DarkForeground)
+	}
+
 	if theme.Background != "" {
 		BackgroundColor = lipgloss.Color(theme.Background)
 	}
-	if theme.Selection != "" {
+	if theme.LighterBackground != "" {
+		PlaylistSelectionColor = lipgloss.Color(theme.LighterBackground)
+	} else if theme.Selection != "" {
 		PlaylistSelectionColor = lipgloss.Color(theme.Selection)
 	}
 	if theme.BrightForeground != "" {
@@ -128,10 +141,18 @@ func applyOmarchyTheme() bool {
 	}
 	if theme.Muted != "" {
 		InactiveTextColor = lipgloss.Color(theme.Muted)
-		TrackVersionTextColor = lipgloss.Color(theme.Muted)
-		TrackArtistTextColor = lipgloss.Color(theme.LightForeground)
 		LyricsPreviosTextColor = lipgloss.Color(theme.Muted)
 		LyricsNextTextColor = lipgloss.Color(theme.Muted)
+	}
+	if theme.DarkForeground != "" {
+		TrackVersionTextColor = lipgloss.Color(theme.DarkForeground)
+	} else if theme.Muted != "" {
+		TrackVersionTextColor = lipgloss.Color(theme.Muted)
+	}
+	if theme.LightForeground != "" {
+		TrackArtistTextColor = lipgloss.Color(theme.LightForeground)
+	} else if theme.Muted != "" {
+		TrackArtistTextColor = lipgloss.Color(theme.Muted)
 	}
 	if theme.Foreground != "" {
 		LyricsCurrentTextColor = lipgloss.Color(theme.Foreground)

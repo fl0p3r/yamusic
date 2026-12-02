@@ -19,6 +19,7 @@ type coverRenderData struct {
 	sixel        string
 	cols         int
 	rows         int
+	pad          int
 	cellW        int
 	cellH        int
 	sixelMaxCols int
@@ -269,7 +270,12 @@ func (c *coverRenderData) EnsureSixel(maxCols, maxRows int) bool {
 		return true
 	}
 
-	pxW := maxCols * cw
+	usableCols := maxCols - 4
+	if usableCols < 6 {
+		usableCols = maxCols
+	}
+
+	pxW := usableCols * cw
 	pxH := maxRows * ch
 	sidePx := minInt(pxW, pxH)
 	if sidePx < 64 {
@@ -284,15 +290,15 @@ func (c *coverRenderData) EnsureSixel(maxCols, maxRows int) bool {
 	if rows < 2 {
 		rows = 2
 	}
-	if cols > maxCols {
-		cols = maxCols
+	if cols > usableCols {
+		cols = usableCols
 	}
 	if rows > maxRows {
 		rows = maxRows
 	}
 
-	// Strictly bound pixel size to <= cols*cw and <= rows*ch so sixel never bleeds past panel borders
-	exactPx := minInt(cols*cw, rows*ch)
+	// Strictly bound pixel size below cols*cw and rows*ch so sixel never touches borders or text below
+	exactPx := minInt(cols*cw-2, rows*ch-2)
 	if exactPx < 32 {
 		exactPx = 32
 	}
@@ -326,11 +332,10 @@ func (c *coverRenderData) SixelLines(boxWidth, maxRows int) []string {
 		if pad < 0 {
 			pad = 0
 		}
-		prefix := strings.Repeat(" ", pad)
+		c.pad = pad
 		lines := make([]string, c.rows)
-		lines[0] = prefix + c.topMarker
-		for i := 1; i < c.rows; i++ {
-			lines[i] = prefix + c.restMarker
+		for i := 0; i < c.rows; i++ {
+			lines[i] = ""
 		}
 		return lines
 	}
@@ -339,16 +344,4 @@ func (c *coverRenderData) SixelLines(boxWidth, maxRows int) []string {
 
 func (c *coverRenderData) playlistLines(panelWidth int) []string {
 	return c.SixelLines(panelWidth, 14)
-}
-
-func (c *coverRenderData) injectIntoView(view string) string {
-	if c == nil || c.sixel == "" || c.topMarker == "" {
-		return view
-	}
-	// Replace top marker with: save cursor -> draw sixel -> restore cursor -> move right cols
-	topRepl := fmt.Sprintf("\x1b[s%s\x1b[u\x1b[%dC", c.sixel, c.cols)
-	restRepl := fmt.Sprintf("\x1b[%dC", c.cols)
-	view = strings.Replace(view, c.topMarker, topRepl, 1)
-	view = strings.ReplaceAll(view, c.restMarker, restRepl)
-	return view
 }
