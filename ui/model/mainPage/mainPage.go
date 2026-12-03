@@ -37,7 +37,7 @@ type drawSixelMsg struct {
 func (m *Model) scheduleSixelDraw() tea.Cmd {
 	m.sixelSeq++
 	seq := m.sixelSeq
-	return tea.Tick(25*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(60*time.Millisecond, func(time.Time) tea.Msg {
 		return drawSixelMsg{seq: seq}
 	})
 }
@@ -271,7 +271,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case tracklist.PLAY:
 			m.focusPanel = 0
 			cmd = m.playSelected()
-			cmds = append(cmds, cmd)
+			cmds = append(cmds, cmd, m.scheduleSixelDraw())
 		case tracklist.CURSOR_UP, tracklist.CURSOR_DOWN:
 			m.focusPanel = 0
 			currentPlaylist := m.playlists.SelectedItem()
@@ -380,6 +380,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.mediaHandler.OnPlayPause()
 			}
+			cmds = append(cmds, m.scheduleSixelDraw())
 		case tracker.PAUSE:
 			m.mediaHandler.OnPlayPause()
 		case tracker.STOP:
@@ -397,6 +398,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = m.cacheCurrentTrack()
 				cmds = append(cmds, cmd)
 			}
+			cmds = append(cmds, m.scheduleSixelDraw())
 		}
 
 		m.tracker, cmd = m.tracker.Update(message)
