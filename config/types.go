@@ -146,6 +146,7 @@ type Config struct {
 	Layout            string      `yaml:"layout"`
 	Repeat            string      `yaml:"repeat"`
 	Crossfade         bool        `yaml:"crossfade"`
+	Uncensored        bool        `yaml:"uncensored"`
 	ShowCover         bool        `yaml:"show-cover"`
 	SuppressErrors    bool        `yaml:"suppress-errors"`
 	ShowLyrics        bool        `yaml:"show-lyrics"`
@@ -165,9 +166,10 @@ var defaultConfig = Config{
 	Volume:            0.5,
 	VolumeStep:        0.05,
 	VolumeLogarithmic: true,
-	Layout:            "modern",
+	Layout:            "bento",
 	Repeat:            "off",
 	Crossfade:         true,
+	Uncensored:        true,
 	ShowCover:         true,
 	ShowLyrics:        false,
 	CacheTracks:       CACHE_LIKED_ONLY,

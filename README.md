@@ -16,6 +16,7 @@ A modern, fast, and feature-rich Yandex Music TUI player tailored for Linux and 
   - **Triple Column (`triple`)**: 3-pane layout (`Library` | `Tracks` | `[Wave] / [Lyrics]`) with <kbd>Tab</kbd> switching between Wave Tuning + cover and full-height word-wrapped synced lyrics.
 - 🖼️ **Flicker-Free HD Sixel Album Cover Art**: Dynamic per-monitor cell-bounded Sixel overlay (`TIOCGWINSZ`) with automatic 24-bit TrueColor ANSI fallback.
 - 🔍 **Search Mood Waves**: Search results automatically include matching My Wave stations by mood/query (via `/search/instant/mixed`).
+- 🔓 **Uncensored Mode (<kbd>u</kbd>)**: Optional playback substitution for censored tracks using open community catalogs (`FckCensorData` / `FkCensorData`) with instant fallback to official streams.
 - 🌊 **Моя Волна (My Wave) & Rotor v2**:
   - Filter radio stream by **Mood** (*Calm*, *Energetic*, *Happy*, *Sad*).
   - Filter by **Diversity** (*Favorite*, *Discover*, *Popular*, *Default*).

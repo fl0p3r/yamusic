@@ -160,6 +160,10 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case keypress == "f2" || keypress == "ctrl+l":
 			return m, tea.Batch(m.toggleLayout(), m.scheduleSixelDraw())
+		case keypress == "u" && !m.isSearchActive && !m.isAddPlaylistActive && !m.isRenamePlaylistActive && !m.isWaveSettingsActive && !m.showAllKeys:
+			config.Current.Uncensored = !config.Current.Uncensored
+			_ = config.Save()
+			return m, nil
 		case keypress == "tab" && config.Current.Layout == "triple" && !m.isSearchActive && !m.isAddPlaylistActive && !m.isRenamePlaylistActive && !m.isWaveSettingsActive:
 			m.rightTab = (m.rightTab + 1) % 2
 			if m.rightTab == 0 {
@@ -514,18 +518,23 @@ func (m *Model) viewBento() string {
 		trackTitle = "Tracks"
 	}
 
+	rightBadge := "[BENTO]"
+	if config.Current.Uncensored {
+		rightBadge = "[BENTO · UNCENS]"
+	}
+
 	renderRightCol := func(rw int) string {
 		if m.tracker.ShowLyrics() && bodyH >= 16 {
 			lyricsH := 7
 			tlH := bodyH - lyricsH
 			m.tracklist.SetSize(rw-2, tlH-2)
-			tlBox := style.RenderTitledBox(trackTitle, "[BENTO]", rw, tlH, m.focusPanel == 0, m.tracklist.View())
+			tlBox := style.RenderTitledBox(trackTitle, rightBadge, rw, tlH, m.focusPanel == 0, m.tracklist.View())
 			lyrContent := m.tracker.RenderLyricsPanel(rw-2, lyricsH-2)
 			lyrBox := style.RenderTitledBox("Lyrics", "[t]", rw, lyricsH, false, lyrContent)
 			return lipgloss.JoinVertical(lipgloss.Left, tlBox, lyrBox)
 		}
 		m.tracklist.SetSize(rw-2, bodyH-2)
-		return style.RenderTitledBox(trackTitle, "[BENTO]", rw, bodyH, m.focusPanel == 0, m.tracklist.View())
+		return style.RenderTitledBox(trackTitle, rightBadge, rw, bodyH, m.focusPanel == 0, m.tracklist.View())
 	}
 
 	var mainRow string
@@ -966,6 +975,7 @@ func (m *Model) renderHelpModal() string {
 		row("L", "Like / Unlike playing track"),
 		row("d / x", "Dislike & skip (in wave)"),
 		row("S", "Cache current track"),
+		row("u", "Toggle Uncensored mode (community catalog)"),
 		"",
 		sec("LIBRARY & WAVE"),
 		row("↑ / ↓", "Navigate tracks"),

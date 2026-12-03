@@ -26,6 +26,7 @@ type menuBlock struct {
 func (m *Model) initialLoad() {
 	m.tracker.HideError()
 	m.playlists.Reset()
+	go api.InitUncensoredCatalog()
 
 	if len(config.Current.Token) == 0 {
 		log.Print(log.LVL_ERROR, "missing client token, check the config file at '%s'", config.Path())

@@ -69,6 +69,7 @@ type Model struct {
 	errorText  string
 
 	paused         bool
+	isUncensored   bool
 	repeatMode     string
 	playtime       time.Duration
 	playStarted    time.Time
@@ -239,6 +240,9 @@ func (m *Model) ViewBentoPlayer(width int) string {
 	}
 
 	var badges []string
+	if m.isUncensored && !m.IsStoped() {
+		badges = append(badges, style.AccentTextStyle.Bold(true).Render("[UNCENS]"))
+	}
 	if m.repeatMode == "all" {
 		badges = append(badges, style.AccentTextStyle.Render("↻ ALL"))
 	} else if m.repeatMode == "one" {
@@ -310,7 +314,11 @@ func (m *Model) ViewTriplePlayer(width int) string {
 	}
 	volStr := style.TrackVersionStyle.Render(fmt.Sprintf("VOL %d%%", int(m.volume*100)))
 
-	rightPart := likeMark + "  " + rptMark + volStr
+	uncensMark := ""
+	if m.isUncensored && !m.IsStoped() {
+		uncensMark = style.AccentTextStyle.Bold(true).Render("[U]") + " "
+	}
+	rightPart := uncensMark + likeMark + "  " + rptMark + volStr
 
 	var titlePart string
 	if m.IsStoped() || m.track.Title == "" {
@@ -341,6 +349,14 @@ func (m *Model) ViewTriplePlayer(width int) string {
 
 func (m *Model) ShowLyrics() bool {
 	return m.showLyrics
+}
+
+func (m *Model) SetUncensored(v bool) {
+	m.isUncensored = v
+}
+
+func (m *Model) IsUncensored() bool {
+	return m.isUncensored
 }
 
 func wrapLyricsLine(s string, maxW int) []string {

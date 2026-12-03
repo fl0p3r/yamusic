@@ -193,6 +193,7 @@ func (m *Model) playTrack(track *api.Track) {
 		trackReader    io.ReadCloser
 		trackSize      int64
 		trackFromCache bool
+		usedUncensored bool
 		downloadErr    error
 	)
 
@@ -245,6 +246,19 @@ func (m *Model) playTrack(track *api.Track) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if config.Current.Uncensored {
+			if uURL, ok := api.GetUncensoredTrackURL(track.Id); ok {
+				trU, tsU, uerr := api.DownloadUncensoredTrack(uURL)
+				if uerr == nil {
+					trackReader = trU
+					trackSize = tsU
+					usedUncensored = true
+					return
+				}
+				log.Print(log.LVL_WARNIGN, "uncensored download failed for [%s], falling back to official stream: %s", track.Id, uerr)
+			}
+		}
+
 		tr, ts, cerr := cache.Read(track.Id)
 		if cerr == nil {
 			trackReader = tr
@@ -288,6 +302,8 @@ func (m *Model) playTrack(track *api.Track) {
 		m.tracker.ShowError("track download")
 		return
 	}
+
+	m.tracker.SetUncensored(usedUncensored)
 
 	trackBuffer := stream.NewBufferedStream(trackReader, trackSize)
 	metadataFile, err := os.OpenFile(m.metadataFilePath(), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
