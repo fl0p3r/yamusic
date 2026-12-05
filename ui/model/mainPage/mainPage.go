@@ -133,6 +133,15 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := message.(type) {
 	case LoadingMsg:
+		if msg == RECONNECT_READY {
+			if m.client == nil && !m.isLoading {
+				m.isLoading = true
+				cmd = m.playlists.Reset()
+				go m.initialLoad()
+				return m, tea.Batch(cmd, m.spinner.Tick)
+			}
+			return m, nil
+		}
 		m.isLoading = false
 		return m, tea.Batch(model.Cmd(playlist.CURSOR_UP), m.scheduleSixelDraw())
 

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/url"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/dece2183/yamusic-tui/api"
 	"github.com/dece2183/yamusic-tui/cache"
@@ -16,7 +18,10 @@ type LoadingMsg uint
 
 const (
 	LOADING_DONE LoadingMsg = iota
+	RECONNECT_READY
 )
+
+var reconnectActive atomic.Bool
 
 type menuBlock struct {
 	items []*playlist.Item
@@ -39,6 +44,7 @@ func (m *Model) initialLoad() {
 			if _, ok := err.(*url.Error); ok {
 				log.Print(log.LVL_ERROR, "failed to connect to the Yandex server: %s", err)
 				m.tracker.ShowError("unable to connect to the Yandex server")
+				go m.waitAndReconnect()
 			} else {
 				log.Print(log.LVL_ERROR, "client init error: %s", err)
 				m.tracker.ShowError("unable to login: " + err.Error())
@@ -131,6 +137,25 @@ func (m *Model) initialLoad() {
 	m.currentPlaylistIndex = -1
 	m.playlists.Select(0)
 	m.Send(LOADING_DONE)
+}
+
+func (m *Model) waitAndReconnect() {
+	if !reconnectActive.CompareAndSwap(false, true) {
+		return
+	}
+	defer reconnectActive.Store(false)
+
+	for i := 0; i < 40; i++ {
+		time.Sleep(3 * time.Second)
+		if len(config.Current.Token) == 0 {
+			return
+		}
+		c, err := api.NewClient(config.DirName, config.Current.Token)
+		if err == nil && c != nil {
+			m.Send(RECONNECT_READY)
+			return
+		}
+	}
 }
 
 func buildWaveSeeds(extra ...string) []string {
