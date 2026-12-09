@@ -77,6 +77,8 @@ type Model struct {
 	rightTab    int // 0 = wave, 1 = lyrics (in triple layout)
 	showAllKeys bool
 	sixelSeq    uint64
+	playSeq     uint64
+	suggestSeq  uint64
 }
 
 // mainpage.Model constructor.
@@ -214,11 +216,13 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		case controls.Reload.Contains(keypress):
-			m.isLoading = true
-			cmd = m.playlists.Reset()
-			cmds = append(cmds, cmd)
-			cmds = append(cmds, m.spinner.Tick)
-			go m.initialLoad()
+			if !m.isLoading {
+				m.isLoading = true
+				cmd = m.playlists.Reset()
+				cmds = append(cmds, cmd)
+				cmds = append(cmds, m.spinner.Tick)
+				go m.initialLoad()
+			}
 		default:
 			if m.isLoading {
 				m.spinner, cmd = m.spinner.Update(message)
@@ -260,11 +264,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.tracklist.Shufflable = (selectedPlaylist.Kind != playlist.NONE && selectedPlaylist.Kind != playlist.MYWAVE && len(selectedPlaylist.Tracks) > 0)
 			if selectedPlaylist.Kind == playlist.ARTIST && !selectedPlaylist.ArtistLoaded && !m.isLoading {
 				m.isLoading = true
-				go func(pl *playlist.Item) {
-					defer m.Send(LOADING_DONE)
-					m.fetchArtistCardData(pl)
-				}(selectedPlaylist)
-				cmds = append(cmds, m.spinner.Tick)
+				cmds = append(cmds, m.spinner.Tick, m.fetchArtistCardDataCmd(selectedPlaylist))
 			}
 			cmds = append(cmds, m.scheduleSixelDraw())
 		case playlist.RENAME:
@@ -310,8 +310,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			m.isLoading = true
-			go m.openArtistCards(track.Track.Artists)
-			cmds = append(cmds, m.spinner.Tick)
+			cmds = append(cmds, m.spinner.Tick, m.openArtistCardsCmd(track.Track.Artists))
 		case tracklist.ADD_TO_PLAYLIST:
 			if m.albumListActive() {
 				break
@@ -380,9 +379,11 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tracker.Control:
 		switch msg {
 		case tracker.NEXT:
-			m.nextTrack()
+			cmd = m.nextTrack()
+			cmds = append(cmds, cmd)
 		case tracker.PREV:
-			m.prevTrack()
+			cmd = m.prevTrack()
+			cmds = append(cmds, cmd)
 		case tracker.LIKE:
 			cmd = m.likePlayingTrack()
 			cmds = append(cmds, cmd)
@@ -394,7 +395,8 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case tracker.REPLAY:
 			track := m.tracker.CurrentTrack()
 			if track != nil && track.Id != "" {
-				m.playTrack(track)
+				cmd = m.playTrack(track)
+				cmds = append(cmds, cmd)
 			}
 		case tracker.PLAY:
 			if m.tracker.IsStoped() {
@@ -407,6 +409,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case tracker.PAUSE:
 			m.mediaHandler.OnPlayPause()
 		case tracker.STOP:
+			m.playSeq++
 			m.mediaHandler.OnEnded()
 		case tracker.REWIND:
 			m.mediaHandler.OnSeek(m.tracker.Position())
@@ -464,6 +467,37 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.playlists.CoverLines = nil
 		}
+
+	case trackLoadedMsg:
+		cmds = append(cmds, m.handleTrackLoadedMsg(msg))
+	case rotorTracksMsg:
+		m.handleRotorTracksMsg(msg)
+	case likeResultMsg:
+		cmds = append(cmds, m.handleLikeResultMsg(msg))
+	case cacheTrackDoneMsg:
+		cmds = append(cmds, m.handleCacheTrackDoneMsg(msg))
+	case playlistAddedMsg:
+		cmds = append(cmds, m.handlePlaylistAddedMsg(msg))
+	case playlistRenamedMsg:
+		cmds = append(cmds, m.handlePlaylistRenamedMsg(msg))
+	case playlistRemovedMsg:
+		cmds = append(cmds, m.handlePlaylistRemovedMsg(msg))
+	case playlistTrackRemovedMsg:
+		cmds = append(cmds, m.handlePlaylistTrackRemovedMsg(msg))
+	case albumLoadedMsg:
+		cmds = append(cmds, m.handleAlbumLoadedMsg(msg))
+	case searchSuggestMsg:
+		m.handleSearchSuggestMsg(msg)
+	case searchResultsMsg:
+		cmds = append(cmds, m.handleSearchResultsMsg(msg))
+	case artistCardsLoadedMsg:
+		cmds = append(cmds, m.handleArtistCardsLoadedMsg(msg))
+	case artistCardDataMsg:
+		cmds = append(cmds, m.handleArtistCardDataMsg(msg))
+	case artistAllTracksMsg:
+		cmds = append(cmds, m.handleArtistAllTracksMsg(msg))
+	case waveSessionMsg:
+		cmds = append(cmds, m.handleWaveSessionMsg(msg))
 
 	default:
 		if m.isLoading {
@@ -1177,6 +1211,14 @@ func (m *Model) metadataFilePath() string {
 	return filepath.Join(tempDir, "metadata.mp3")
 }
 
+type waveSessionMsg struct {
+	kind    string // "settings", "track", "artist"
+	track   *api.Track
+	artist  api.Artist
+	session api.StationTracks
+	err     error
+}
+
 func (m *Model) applyWaveSettings() tea.Cmd {
 	if m.client == nil {
 		return nil
@@ -1185,43 +1227,16 @@ func (m *Model) applyWaveSettings() tea.Cmd {
 	if st == nil || idx < 0 {
 		return nil
 	}
-	session, err := m.client.RotorNewSessionSeeds(buildWaveSeeds())
-	if err != nil || len(session.Sequence) == 0 {
-		m.tracker.ShowError("wave settings")
-		return nil
-	}
-	st.Name = "my wave"
-	st.SessionId = session.RadioSessionId
-	st.SessionBatch = session.BatchId
-	if len(session.AcceptedSeeds) > 0 {
-		st.StationId = session.AcceptedSeeds[0]
-	}
-	st.Tracks = []api.Track{session.Sequence[0].Track}
-	st.SelectedTrack = 0
-	st.CurrentTrack = 0
-	cmd := m.playlists.SetItem(idx, st)
-	m.playlists.Select(idx)
-	m.displayPlaylist(st)
-
-	var parts []string
-	if config.Current.Wave != nil {
-		if config.Current.Wave.Mood != "all" && config.Current.Wave.Mood != "" {
-			parts = append(parts, config.Current.Wave.Mood)
-		}
-		if config.Current.Wave.Diversity != "default" && config.Current.Wave.Diversity != "" {
-			parts = append(parts, config.Current.Wave.Diversity)
-		}
-		if config.Current.Wave.Language != "any" && config.Current.Wave.Language != "" {
-			parts = append(parts, config.Current.Wave.Language)
+	client := m.client
+	seeds := buildWaveSeeds()
+	return func() tea.Msg {
+		session, err := client.RotorNewSessionSeeds(seeds)
+		return waveSessionMsg{
+			kind:    "settings",
+			session: session,
+			err:     err,
 		}
 	}
-	if len(parts) > 0 {
-		m.tracklist.Title = "My wave (" + strings.Join(parts, ", ") + ")"
-	} else {
-		m.tracklist.Title = "My wave"
-	}
-
-	return tea.Batch(cmd, m.playSelected())
 }
 
 func (m *Model) startWaveOnSelected() tea.Cmd {
@@ -1259,53 +1274,17 @@ func (m *Model) startWaveOnSelected() tea.Cmd {
 		}
 	}
 
-	session, err := m.client.RotorNewSessionSeeds(seeds)
-	if err != nil || len(session.Sequence) == 0 {
-		m.tracker.ShowError("start wave")
-		return nil
-	}
-
-	var (
-		st  *playlist.Item
-		idx = -1
-	)
-	items := m.playlists.Items()
-	for i, item := range items {
-		if item.Kind == playlist.MYWAVE && item.StationId.Type == "track" {
-			st = item
-			idx = i
-			break
+	client := m.client
+	trackCopy := *track
+	return func() tea.Msg {
+		session, err := client.RotorNewSessionSeeds(seeds)
+		return waveSessionMsg{
+			kind:    "track",
+			track:   &trackCopy,
+			session: session,
+			err:     err,
 		}
 	}
-
-	var insCmd tea.Cmd
-	if st == nil {
-		st = &playlist.Item{
-			Kind:    playlist.MYWAVE,
-			Active:  true,
-			Subitem: true,
-			Rotor:   true,
-		}
-		idx = 1
-		insCmd = m.playlists.InsertItem(idx, st)
-	}
-
-	st.Name = fmt.Sprintf("wave: %s", track.Title)
-	st.StationId = api.StationId{Type: "track", Tag: track.Id}
-	st.SessionId = session.RadioSessionId
-	st.SessionBatch = session.BatchId
-	st.Tracks = []api.Track{session.Sequence[0].Track}
-	st.SelectedTrack = 0
-	st.CurrentTrack = 0
-
-	cmd := m.playlists.SetItem(idx, st)
-	m.playlists.Select(idx)
-	m.displayPlaylist(st)
-	m.tracklist.Title = fmt.Sprintf("Wave on: %s (%s)", track.Title, helpers.ArtistList(track.Artists))
-	if insCmd != nil {
-		return tea.Batch(insCmd, cmd, m.playSelected())
-	}
-	return tea.Batch(cmd, m.playSelected())
 }
 
 func (m *Model) switchArtistTab(tab int) tea.Cmd {
@@ -1328,11 +1307,7 @@ func (m *Model) switchArtistTab(tab int) tea.Cmd {
 			pl.Tracks = nil
 			if !m.isLoading {
 				m.isLoading = true
-				go func(p *playlist.Item) {
-					defer m.Send(LOADING_DONE)
-					m.fetchArtistAllTracks(p)
-				}(pl)
-				cmds = append(cmds, m.spinner.Tick)
+				cmds = append(cmds, m.spinner.Tick, m.fetchArtistAllTracksCmd(pl))
 			}
 		}
 	}
@@ -1387,51 +1362,150 @@ func (m *Model) startArtistWaveOnSelected() tea.Cmd {
 		}
 	}
 
-	session, err := m.client.RotorNewSessionSeeds(seeds)
-	if err != nil || len(session.Sequence) == 0 {
-		m.tracker.ShowError("start artist wave")
-		return nil
-	}
-
-	var (
-		st  *playlist.Item
-		idx = -1
-	)
-	items := m.playlists.Items()
-	for i, item := range items {
-		if item.Kind == playlist.MYWAVE && item.StationId.Type == "artist" {
-			st = item
-			idx = i
-			break
+	client := m.client
+	return func() tea.Msg {
+		session, err := client.RotorNewSessionSeeds(seeds)
+		return waveSessionMsg{
+			kind:    "artist",
+			artist:  artist,
+			session: session,
+			err:     err,
 		}
 	}
+}
 
-	var insCmd tea.Cmd
-	if st == nil {
-		st = &playlist.Item{
-			Kind:    playlist.MYWAVE,
-			Active:  true,
-			Subitem: true,
-			Rotor:   true,
+func (m *Model) handleWaveSessionMsg(msg waveSessionMsg) tea.Cmd {
+	switch msg.kind {
+	case "settings":
+		if msg.err != nil || len(msg.session.Sequence) == 0 {
+			m.tracker.ShowError("wave settings")
+			return nil
 		}
-		idx = 1
-		insCmd = m.playlists.InsertItem(idx, st)
-	}
+		st, idx := m.playlists.GetFirst(playlist.MYWAVE)
+		if st == nil || idx < 0 {
+			return nil
+		}
+		st.Name = "my wave"
+		st.SessionId = msg.session.RadioSessionId
+		st.SessionBatch = msg.session.BatchId
+		if len(msg.session.AcceptedSeeds) > 0 {
+			st.StationId = msg.session.AcceptedSeeds[0]
+		}
+		st.Tracks = []api.Track{msg.session.Sequence[0].Track}
+		st.SelectedTrack = 0
+		st.CurrentTrack = 0
+		cmd := m.playlists.SetItem(idx, st)
+		m.playlists.Select(idx)
+		m.displayPlaylist(st)
 
-	st.Name = fmt.Sprintf("wave: %s", artist.Name)
-	st.StationId = api.StationId{Type: "artist", Tag: fmt.Sprintf("%d", artist.Id)}
-	st.SessionId = session.RadioSessionId
-	st.SessionBatch = session.BatchId
-	st.Tracks = []api.Track{session.Sequence[0].Track}
-	st.SelectedTrack = 0
-	st.CurrentTrack = 0
+		var parts []string
+		if config.Current.Wave != nil {
+			if config.Current.Wave.Mood != "all" && config.Current.Wave.Mood != "" {
+				parts = append(parts, config.Current.Wave.Mood)
+			}
+			if config.Current.Wave.Diversity != "default" && config.Current.Wave.Diversity != "" {
+				parts = append(parts, config.Current.Wave.Diversity)
+			}
+			if config.Current.Wave.Language != "any" && config.Current.Wave.Language != "" {
+				parts = append(parts, config.Current.Wave.Language)
+			}
+		}
+		if len(parts) > 0 {
+			m.tracklist.Title = "My wave (" + strings.Join(parts, ", ") + ")"
+		} else {
+			m.tracklist.Title = "My wave"
+		}
+		return tea.Batch(cmd, m.playSelected())
 
-	cmd := m.playlists.SetItem(idx, st)
-	m.playlists.Select(idx)
-	m.displayPlaylist(st)
-	m.tracklist.Title = fmt.Sprintf("Wave on artist: %s", artist.Name)
-	if insCmd != nil {
-		return tea.Batch(insCmd, cmd, m.playSelected())
+	case "track":
+		if msg.err != nil || len(msg.session.Sequence) == 0 || msg.track == nil {
+			m.tracker.ShowError("start wave")
+			return nil
+		}
+		var (
+			st  *playlist.Item
+			idx = -1
+		)
+		items := m.playlists.Items()
+		for i, item := range items {
+			if item.Kind == playlist.MYWAVE && item.StationId.Type == "track" {
+				st = item
+				idx = i
+				break
+			}
+		}
+		var insCmd tea.Cmd
+		if st == nil {
+			st = &playlist.Item{
+				Kind:    playlist.MYWAVE,
+				Active:  true,
+				Subitem: true,
+				Rotor:   true,
+			}
+			idx = 1
+			insCmd = m.playlists.InsertItem(idx, st)
+		}
+		st.Name = fmt.Sprintf("wave: %s", msg.track.Title)
+		st.StationId = api.StationId{Type: "track", Tag: msg.track.Id}
+		st.SessionId = msg.session.RadioSessionId
+		st.SessionBatch = msg.session.BatchId
+		st.Tracks = []api.Track{msg.session.Sequence[0].Track}
+		st.SelectedTrack = 0
+		st.CurrentTrack = 0
+
+		cmd := m.playlists.SetItem(idx, st)
+		m.playlists.Select(idx)
+		m.displayPlaylist(st)
+		m.tracklist.Title = fmt.Sprintf("Wave on: %s (%s)", msg.track.Title, helpers.ArtistList(msg.track.Artists))
+		if insCmd != nil {
+			return tea.Batch(insCmd, cmd, m.playSelected())
+		}
+		return tea.Batch(cmd, m.playSelected())
+
+	case "artist":
+		if msg.err != nil || len(msg.session.Sequence) == 0 {
+			m.tracker.ShowError("start artist wave")
+			return nil
+		}
+		var (
+			st  *playlist.Item
+			idx = -1
+		)
+		items := m.playlists.Items()
+		for i, item := range items {
+			if item.Kind == playlist.MYWAVE && item.StationId.Type == "artist" {
+				st = item
+				idx = i
+				break
+			}
+		}
+		var insCmd tea.Cmd
+		if st == nil {
+			st = &playlist.Item{
+				Kind:    playlist.MYWAVE,
+				Active:  true,
+				Subitem: true,
+				Rotor:   true,
+			}
+			idx = 1
+			insCmd = m.playlists.InsertItem(idx, st)
+		}
+		st.Name = fmt.Sprintf("wave: %s", msg.artist.Name)
+		st.StationId = api.StationId{Type: "artist", Tag: fmt.Sprintf("%d", msg.artist.Id)}
+		st.SessionId = msg.session.RadioSessionId
+		st.SessionBatch = msg.session.BatchId
+		st.Tracks = []api.Track{msg.session.Sequence[0].Track}
+		st.SelectedTrack = 0
+		st.CurrentTrack = 0
+
+		cmd := m.playlists.SetItem(idx, st)
+		m.playlists.Select(idx)
+		m.displayPlaylist(st)
+		m.tracklist.Title = fmt.Sprintf("Wave on artist: %s", msg.artist.Name)
+		if insCmd != nil {
+			return tea.Batch(insCmd, cmd, m.playSelected())
+		}
+		return tea.Batch(cmd, m.playSelected())
 	}
-	return tea.Batch(cmd, m.playSelected())
+	return nil
 }

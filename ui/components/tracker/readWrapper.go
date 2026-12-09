@@ -23,33 +23,39 @@ type readWrapper struct {
 	lastUpdateTime time.Time
 }
 
-func (w *readWrapper) NewReader(reader *stream.BufferedStream) {
-	var err error
-
+func (w *readWrapper) NewReader(reader *stream.BufferedStream) error {
 	w.trackBuffered = false
 	w.trackDone = false
 	w.trackBuffer = reader
-	w.decoder, err = mp3.NewDecoder(w.trackBuffer)
+	w.decoder = nil
+	if reader == nil {
+		return io.EOF
+	}
+	dec, err := mp3.NewDecoder(w.trackBuffer)
 	if err != nil {
 		log.Print(log.LVL_ERROR, "failed to create mp3 decoder: %s", err)
-		return
+		return err
 	}
 
+	w.decoder = dec
 	w.lastUpdateTime = time.Now()
+	return nil
 }
 
 func (w *readWrapper) Close() {
 	if w.decoder != nil {
 		w.decoder.Seek(0, io.SeekStart)
+		w.decoder = nil
 	}
 
 	if w.trackBuffer != nil {
 		w.trackBuffer.Close()
+		w.trackBuffer = nil
 	}
 }
 
 func (w *readWrapper) Read(dest []byte) (n int, err error) {
-	if w.trackBuffer == nil {
+	if w.trackBuffer == nil || w.decoder == nil {
 		err = io.EOF
 		return
 	}
@@ -87,14 +93,23 @@ func (w *readWrapper) Read(dest []byte) (n int, err error) {
 }
 
 func (w *readWrapper) Seek(offset int64, whence int) (int64, error) {
+	if w.decoder == nil {
+		return 0, io.EOF
+	}
 	w.lastUpdateTime = time.Now()
 	return w.decoder.Seek(offset, whence)
 }
 
 func (w *readWrapper) Length() int64 {
+	if w.trackBuffer == nil {
+		return 0
+	}
 	return w.trackBuffer.Length()
 }
 
 func (w *readWrapper) Progress() float64 {
+	if w.trackBuffer == nil {
+		return 0
+	}
 	return w.trackBuffer.Progress()
 }

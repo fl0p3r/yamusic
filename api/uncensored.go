@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +27,17 @@ var (
 	uncensoredTracks  = make(map[string]string)
 	uncensoredLoading bool
 	uncensoredHTTP    = &http.Client{Timeout: 15 * time.Second}
+	uncensoredStream  = &http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   _DIAL_TIMEOUT,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   _TLS_TIMEOUT,
+			ResponseHeaderTimeout: _RESPONSE_TIMEOUT,
+			IdleConnTimeout:       30 * time.Second,
+		},
+	}
 )
 
 type uncensoredCacheFile struct {
@@ -199,21 +212,26 @@ func DownloadUncensoredTrack(rawURL string) (io.ReadCloser, int64, error) {
 	if !strings.HasPrefix(rawURL, "https://raw.githubusercontent.com/") {
 		return nil, 0, errors.New("disallowed uncensored track url")
 	}
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
+		cancel()
 		return nil, 0, err
 	}
-	resp, err := uncensoredHTTP.Do(req)
+	resp, err := uncensoredStream.Do(req)
 	if err != nil {
+		cancel()
 		return nil, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		cancel()
 		return nil, 0, fmt.Errorf("uncensored track HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength <= 0 {
 		resp.Body.Close()
+		cancel()
 		return nil, 0, errors.New("unknown content length")
 	}
-	return resp.Body, resp.ContentLength, nil
+	return NewTimeLimitedReader(resp.Body, ctx, cancel, _TRACK_READ_TIMEOUT), resp.ContentLength, nil
 }

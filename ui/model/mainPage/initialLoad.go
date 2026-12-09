@@ -1,7 +1,9 @@
 package mainpage
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -41,7 +43,9 @@ func (m *Model) initialLoad() {
 		c, err := api.NewClient(config.DirName, config.Current.Token)
 		m.client = c
 		if err != nil {
-			if _, ok := err.(*url.Error); ok {
+			var urlErr *url.Error
+			var netErr net.Error
+			if errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
 				log.Print(log.LVL_ERROR, "failed to connect to the Yandex server: %s", err)
 				m.tracker.ShowError("unable to connect to the Yandex server")
 				go m.waitAndReconnect()

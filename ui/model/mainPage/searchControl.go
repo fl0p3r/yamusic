@@ -15,9 +15,35 @@ import (
 	"github.com/dece2183/yamusic-tui/ui/helpers"
 )
 
-func (m *Model) searchControl(msg search.Control) tea.Cmd {
-	var cmd tea.Cmd
+type searchSuggestMsg struct {
+	seq         uint64
+	suggestions []string
+	err         error
+}
 
+type searchResultsMsg struct {
+	query        string
+	addedItems   []*playlist.Item
+	err          error
+	searchConfig *config.Search
+}
+
+type artistCardsLoadedMsg struct {
+	cards []*playlist.Item
+}
+
+type artistCardDataMsg struct {
+	pl      *playlist.Item
+	popular []api.Track
+	albums  []api.Album
+}
+
+type artistAllTracksMsg struct {
+	pl     *playlist.Item
+	tracks []api.Track
+}
+
+func (m *Model) searchControl(msg search.Control) tea.Cmd {
 	switch msg {
 	case search.SELECT:
 		m.isSearchActive = false
@@ -26,39 +52,81 @@ func (m *Model) searchControl(msg search.Control) tea.Cmd {
 		if !ok {
 			return nil
 		}
-
-		searchRes, err := m.client.Search(req, api.SEARCH_ALL)
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to search [%s]: %s", req, err)
-			m.tracker.ShowError("search")
+		if m.client == nil {
+			m.tracker.ShowError("offline")
 			return nil
 		}
 
-		waves, waveErr := m.client.SearchWaves(req)
+		m.isLoading = true
+		return tea.Batch(m.spinner.Tick, m.runSearchCmd(req, config.Current.Search))
+	case search.CANCEL:
+		m.isSearchActive = false
+	case search.UPDATE_SUGGESTIONS:
+		if m.client == nil {
+			return nil
+		}
+		m.suggestSeq++
+		seq := m.suggestSeq
+		part := m.searchDialog.InputValue()
+		client := m.client
+		return func() tea.Msg {
+			suggestions, err := client.SearchSuggest(part)
+			return searchSuggestMsg{
+				seq:         seq,
+				suggestions: suggestions.Suggestions,
+				err:         err,
+			}
+		}
+	}
+
+	return nil
+}
+
+func (m *Model) handleSearchSuggestMsg(msg searchSuggestMsg) {
+	if msg.seq != m.suggestSeq || !m.isSearchActive {
+		return
+	}
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to obtain search suggestions: %s", msg.err)
+		m.tracker.ShowError("search suggestion")
+		return
+	}
+	m.searchDialog.SetSuggestions(msg.suggestions)
+}
+
+func (m *Model) runSearchCmd(req string, searchConfig *config.Search) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		searchRes, err := client.Search(req, api.SEARCH_ALL)
+		if err != nil {
+			return searchResultsMsg{query: req, err: err}
+		}
+
+		waves, waveErr := client.SearchWaves(req)
 		if waveErr != nil {
 			log.Print(log.LVL_ERROR, "failed to search waves [%s]: %s", req, waveErr)
 		}
 
-		m.isLoading = true
-		go m.displaySearchResults(searchRes, waves, nil)
-		return m.spinner.Tick
-	case search.CANCEL:
-		m.isSearchActive = false
-	case search.UPDATE_SUGGESTIONS:
-		suggestions, err := m.client.SearchSuggest(m.searchDialog.InputValue())
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to obtain search [%s] suggestions: %s", m.searchDialog.InputValue(), err)
-			m.tracker.ShowError("search seggestion")
-			return nil
+		added := m.buildSearchResultItems(client, searchRes, waves, searchConfig)
+		return searchResultsMsg{
+			query:        req,
+			addedItems:   added,
+			searchConfig: searchConfig,
 		}
-		m.searchDialog.SetSuggestions(suggestions.Suggestions)
 	}
-
-	return cmd
 }
 
-func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearchItem, searchConfig *config.Search) {
-	defer m.Send(LOADING_DONE)
+func (m *Model) handleSearchResultsMsg(msg searchResultsMsg) tea.Cmd {
+	m.isLoading = false
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to search [%s]: %s", msg.query, msg.err)
+		m.tracker.ShowError("search")
+		return m.scheduleSixelDraw()
+	}
+
+	if len(msg.addedItems) == 0 {
+		return m.scheduleSixelDraw()
+	}
 
 	playlists := m.playlists.Items()
 	searchResIndex := len(playlists) + 2
@@ -69,7 +137,12 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 				m.currentPlaylistIndex = -1
 				m.currentAlbumIndex = -1
 			}
-			playlists = playlists[:i-1]
+			if i > 0 {
+				playlists = playlists[:i-1]
+			} else {
+				playlists = playlists[:0]
+			}
+			searchResIndex = len(playlists) + 2
 			break
 		}
 	}
@@ -78,7 +151,15 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		&playlist.Item{Name: "", Kind: playlist.NONE, Active: false, Subitem: false},
 		&playlist.Item{Name: "search results:", Kind: playlist.NONE, Active: false, Subitem: false},
 	)
+	playlists = append(playlists, msg.addedItems...)
 
+	cmd := m.playlists.SetItems(playlists)
+	m.playlists.Select(searchResIndex)
+	m.Send(playlist.CURSOR_DOWN)
+	return tea.Batch(cmd, m.scheduleSixelDraw())
+}
+
+func (m *Model) buildSearchResultItems(client *api.YaMusicClient, res api.SearchResult, waves []api.WaveSearchItem, searchConfig *config.Search) []*playlist.Item {
 	var (
 		wg             sync.WaitGroup
 		waveBlocks     []menuBlock
@@ -95,11 +176,11 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		waveBlocks = make([]menuBlock, len(waves))
 		for i := range waves {
 			wg.Add(1)
-			go m.loadSearchWave(&wg, waves[i], &waveBlocks[i])
+			go m.loadSearchWave(&wg, client, waves[i], &waveBlocks[i])
 		}
 	}
 
-	if searchConfig.Artists && len(res.Artists.Results) > 0 {
+	if searchConfig != nil && searchConfig.Artists && len(res.Artists.Results) > 0 {
 		limit := min(len(res.Artists.Results), 3)
 		artistBlocks = make([]menuBlock, limit)
 		for i := 0; i < limit; i++ {
@@ -124,13 +205,19 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 				wg.Add(1)
 				go func(c *playlist.Item) {
 					defer wg.Done()
-					m.fetchArtistCardData(c)
+					popular, albums := fetchArtistCardDataSync(client, c)
+					c.ArtistPopular = popular
+					c.Albums = albums
+					c.ArtistLoaded = true
+					if c.ArtistTab == 0 {
+						c.Tracks = popular
+					}
 				}(card)
 			}
 		}
 	}
 
-	if searchConfig.Albums && len(res.Albums.Results) > 0 {
+	if searchConfig != nil && searchConfig.Albums && len(res.Albums.Results) > 0 {
 		albumBlocks = make([]menuBlock, len(res.Albums.Results))
 		for i := range res.Albums.Results {
 			album := &res.Albums.Results[i]
@@ -138,11 +225,11 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 				continue
 			}
 			wg.Add(1)
-			go m.loadSearchAlbums(&wg, album, &albumBlocks[i])
+			go m.loadSearchAlbums(&wg, client, album, &albumBlocks[i])
 		}
 	}
 
-	if searchConfig.Playlists && len(res.Playlists.Results) > 0 {
+	if searchConfig != nil && searchConfig.Playlists && len(res.Playlists.Results) > 0 {
 		playlistBlocks = make([]menuBlock, len(res.Playlists.Results))
 		for i := range res.Playlists.Results {
 			pl := &res.Playlists.Results[i]
@@ -150,19 +237,21 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 				continue
 			}
 			wg.Add(1)
-			go m.loadSearchPlaylists(&wg, pl, &playlistBlocks[i])
+			go m.loadSearchPlaylists(&wg, client, pl, &playlistBlocks[i])
 		}
 	}
 
 	wg.Wait()
+
+	var added []*playlist.Item
 	for i := range artistBlocks {
 		if artistBlocks[i].err != nil || len(artistBlocks[i].items) == 0 {
 			continue
 		}
-		playlists = append(playlists, artistBlocks[i].items...)
+		added = append(added, artistBlocks[i].items...)
 	}
 	if len(res.Tracks.Results) > 0 {
-		playlists = append(playlists, &playlist.Item{
+		added = append(added, &playlist.Item{
 			Name:    "search \"" + res.Text + "\"",
 			Active:  true,
 			Subitem: true,
@@ -173,38 +262,31 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		if waveBlocks[i].err != nil || len(waveBlocks[i].items) == 0 {
 			continue
 		}
-		playlists = append(playlists, waveBlocks[i].items...)
+		added = append(added, waveBlocks[i].items...)
 	}
 	for i := range albumBlocks {
 		if albumBlocks[i].err != nil || len(albumBlocks[i].items) == 0 {
 			continue
 		}
-		playlists = append(playlists, albumBlocks[i].items...)
+		added = append(added, albumBlocks[i].items...)
 	}
 	for i := range playlistBlocks {
 		if playlistBlocks[i].err != nil || len(playlistBlocks[i].items) == 0 {
 			continue
 		}
-		playlists = append(playlists, playlistBlocks[i].items...)
+		added = append(added, playlistBlocks[i].items...)
 	}
-
-	if !playlists[len(playlists)-1].Active {
-		return
-	}
-
-	m.playlists.SetItems(playlists)
-	m.playlists.Select(searchResIndex)
-	m.Send(playlist.CURSOR_DOWN)
+	return added
 }
 
-func (m *Model) loadSearchWave(wg *sync.WaitGroup, wave api.WaveSearchItem, block *menuBlock) {
+func (m *Model) loadSearchWave(wg *sync.WaitGroup, client *api.YaMusicClient, wave api.WaveSearchItem, block *menuBlock) {
 	defer wg.Done()
 
-	if m.client == nil || len(wave.Seeds) == 0 {
+	if client == nil || len(wave.Seeds) == 0 {
 		return
 	}
 
-	session, err := m.client.RotorNewSessionSeeds(wave.Seeds)
+	session, err := client.RotorNewSessionSeeds(wave.Seeds)
 	if err != nil || len(session.Sequence) == 0 {
 		log.Print(log.LVL_ERROR, "failed to start searched wave [%s]: %s", wave.Title, err)
 		block.err = errors.New("search wave")
@@ -228,9 +310,9 @@ func (m *Model) loadSearchWave(wg *sync.WaitGroup, wave api.WaveSearchItem, bloc
 	block.items = append(block.items, item)
 }
 
-func (m *Model) fetchArtistCardData(pl *playlist.Item) {
-	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Id == 0 {
-		return
+func fetchArtistCardDataSync(client *api.YaMusicClient, pl *playlist.Item) ([]api.Track, []api.Album) {
+	if client == nil || pl == nil || pl.Artist == nil || pl.Artist.Id == 0 {
+		return nil, nil
 	}
 
 	var wg sync.WaitGroup
@@ -240,7 +322,7 @@ func (m *Model) fetchArtistCardData(pl *playlist.Item) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		artistTracks, err := m.client.ArtistPopularTracks(pl.Artist.Id)
+		artistTracks, err := client.ArtistPopularTracks(pl.Artist.Id)
 		if err != nil {
 			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] popular tracks: %s", pl.Artist.Name, err)
 			return
@@ -248,7 +330,7 @@ func (m *Model) fetchArtistCardData(pl *playlist.Item) {
 		if len(artistTracks.Tracks) == 0 {
 			return
 		}
-		tracks, err := m.client.Tracks(artistTracks.Tracks)
+		tracks, err := client.Tracks(artistTracks.Tracks)
 		if err != nil {
 			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] popular tracks full info: %s", pl.Artist.Name, err)
 			return
@@ -258,7 +340,7 @@ func (m *Model) fetchArtistCardData(pl *playlist.Item) {
 
 	go func() {
 		defer wg.Done()
-		artistAlbums, err := m.client.ArtistAlbums(pl.Artist.Id)
+		artistAlbums, err := client.ArtistAlbums(pl.Artist.Id)
 		if err != nil {
 			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] albums: %s", pl.Artist.Name, err)
 			return
@@ -270,33 +352,118 @@ func (m *Model) fetchArtistCardData(pl *playlist.Item) {
 	}()
 
 	wg.Wait()
+	return popular, albums
+}
 
-	pl.ArtistPopular = popular
-	pl.Albums = albums
-	pl.ArtistLoaded = true
-	if pl.ArtistTab == 0 {
-		pl.Tracks = popular
+func (m *Model) fetchArtistCardDataCmd(pl *playlist.Item) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		popular, albums := fetchArtistCardDataSync(client, pl)
+		return artistCardDataMsg{
+			pl:      pl,
+			popular: popular,
+			albums:  albums,
+		}
 	}
 }
 
-func (m *Model) fetchArtistAllTracks(pl *playlist.Item) {
-	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Name == "" {
-		return
+func (m *Model) handleArtistCardDataMsg(msg artistCardDataMsg) tea.Cmd {
+	m.isLoading = false
+	if msg.pl != nil {
+		msg.pl.ArtistPopular = msg.popular
+		msg.pl.Albums = msg.albums
+		msg.pl.ArtistLoaded = true
+		if msg.pl.ArtistTab == 0 {
+			msg.pl.Tracks = msg.popular
+		}
+		if sel := m.playlists.SelectedItem(); sel != nil && sel.IsSame(msg.pl) {
+			m.displayPlaylist(msg.pl)
+			m.indicateCurrentTrackPlaying(m.tracker.IsPlaying())
+		}
 	}
-	res, err := m.client.Search(pl.Artist.Name, api.SEARCH_TRACK)
-	if err != nil {
-		log.Print(log.LVL_ERROR, "failed to search artist [%s] tracks: %s", pl.Artist.Name, err)
-		return
-	}
-	pl.ArtistAllTracks = res.Tracks.Results
-	pl.ArtistAllLoaded = true
-	if pl.ArtistTab == 2 {
-		pl.Tracks = res.Tracks.Results
+	return m.scheduleSixelDraw()
+}
+
+func (m *Model) fetchArtistAllTracksCmd(pl *playlist.Item) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		if client == nil || pl == nil || pl.Artist == nil || pl.Artist.Name == "" {
+			return artistAllTracksMsg{pl: pl}
+		}
+		res, err := client.Search(pl.Artist.Name, api.SEARCH_TRACK)
+		if err != nil {
+			log.Print(log.LVL_ERROR, "failed to search artist [%s] tracks: %s", pl.Artist.Name, err)
+			return artistAllTracksMsg{pl: pl}
+		}
+		return artistAllTracksMsg{
+			pl:     pl,
+			tracks: res.Tracks.Results,
+		}
 	}
 }
 
-func (m *Model) openArtistCards(artists []api.Artist) {
-	defer m.Send(LOADING_DONE)
+func (m *Model) handleArtistAllTracksMsg(msg artistAllTracksMsg) tea.Cmd {
+	m.isLoading = false
+	if msg.pl != nil {
+		msg.pl.ArtistAllTracks = msg.tracks
+		msg.pl.ArtistAllLoaded = true
+		if msg.pl.ArtistTab == 2 {
+			msg.pl.Tracks = msg.tracks
+		}
+		if sel := m.playlists.SelectedItem(); sel != nil && sel.IsSame(msg.pl) {
+			m.displayPlaylist(msg.pl)
+			m.indicateCurrentTrackPlaying(m.tracker.IsPlaying())
+		}
+	}
+	return m.scheduleSixelDraw()
+}
+
+func (m *Model) openArtistCardsCmd(artists []api.Artist) tea.Cmd {
+	client := m.client
+	artistsCopy := make([]api.Artist, len(artists))
+	copy(artistsCopy, artists)
+
+	return func() tea.Msg {
+		var cards []*playlist.Item
+		var firstCard *playlist.Item
+		for i := range artistsCopy {
+			if artistsCopy[i].Id == 0 {
+				continue
+			}
+			artistCopy := artistsCopy[i]
+			card := &playlist.Item{
+				Name:          "artist: " + artistCopy.Name,
+				Kind:          playlist.ARTIST,
+				Active:        true,
+				Subitem:       true,
+				Artist:        &artistCopy,
+				SelectedAlbum: -1,
+			}
+			if firstCard == nil {
+				firstCard = card
+			}
+			cards = append(cards, card)
+		}
+
+		if firstCard != nil {
+			popular, albums := fetchArtistCardDataSync(client, firstCard)
+			firstCard.ArtistPopular = popular
+			firstCard.Albums = albums
+			firstCard.ArtistLoaded = true
+			if firstCard.ArtistTab == 0 {
+				firstCard.Tracks = popular
+			}
+		}
+
+		return artistCardsLoadedMsg{cards: cards}
+	}
+}
+
+func (m *Model) handleArtistCardsLoadedMsg(msg artistCardsLoadedMsg) tea.Cmd {
+	m.isLoading = false
+	if len(msg.cards) == 0 {
+		return m.scheduleSixelDraw()
+	}
 
 	playlists := m.playlists.Items()
 	searchResIndex := len(playlists) + 2
@@ -307,7 +474,12 @@ func (m *Model) openArtistCards(artists []api.Artist) {
 				m.currentPlaylistIndex = -1
 				m.currentAlbumIndex = -1
 			}
-			playlists = playlists[:i-1]
+			if i > 0 {
+				playlists = playlists[:i-1]
+			} else {
+				playlists = playlists[:0]
+			}
+			searchResIndex = len(playlists) + 2
 			break
 		}
 	}
@@ -316,54 +488,30 @@ func (m *Model) openArtistCards(artists []api.Artist) {
 		&playlist.Item{Name: "", Kind: playlist.NONE, Active: false, Subitem: false},
 		&playlist.Item{Name: "search results:", Kind: playlist.NONE, Active: false, Subitem: false},
 	)
+	playlists = append(playlists, msg.cards...)
 
-	var firstCard *playlist.Item
-	for i := range artists {
-		if artists[i].Id == 0 {
-			continue
-		}
-		artistCopy := artists[i]
-		card := &playlist.Item{
-			Name:          "artist: " + artistCopy.Name,
-			Kind:          playlist.ARTIST,
-			Active:        true,
-			Subitem:       true,
-			Artist:        &artistCopy,
-			SelectedAlbum: -1,
-		}
-		if firstCard == nil {
-			firstCard = card
-		}
-		playlists = append(playlists, card)
-	}
-
-	if firstCard == nil {
-		return
-	}
-
-	m.fetchArtistCardData(firstCard)
-	m.playlists.SetItems(playlists)
+	cmd := m.playlists.SetItems(playlists)
 	m.playlists.Select(searchResIndex)
 	m.Send(playlist.CURSOR_DOWN)
+	return tea.Batch(cmd, m.scheduleSixelDraw())
 }
 
-func (m *Model) loadSearchAlbums(wg *sync.WaitGroup, album *api.Album, block *menuBlock) {
+func (m *Model) loadSearchAlbums(wg *sync.WaitGroup, client *api.YaMusicClient, album *api.Album, block *menuBlock) {
 	defer wg.Done()
 
-	if m.client == nil {
+	if client == nil {
 		return
 	}
 
-	albumWithTracks, err := m.client.Album(album.Id, true)
+	albumWithTracks, err := client.Album(album.Id, true)
 	if err != nil {
-		sval, _ := m.searchDialog.SuggestionValue()
-		log.Print(log.LVL_ERROR, "failed to obtain search [%s] album [%s] tracks: %s", sval, album.Title, err)
+		log.Print(log.LVL_ERROR, "failed to obtain album [%s] tracks: %s", album.Title, err)
 		block.err = errors.New("search album tracks")
 		return
 	}
 
 	albumArtists := helpers.ArtistList(albumWithTracks.Artists)
-	albumTracks := make([]api.Track, 0, len(albumWithTracks.Volumes[0]))
+	albumTracks := make([]api.Track, 0)
 	for _, volume := range albumWithTracks.Volumes {
 		albumTracks = append(albumTracks, volume...)
 	}
@@ -376,17 +524,16 @@ func (m *Model) loadSearchAlbums(wg *sync.WaitGroup, album *api.Album, block *me
 	})
 }
 
-func (m *Model) loadSearchPlaylists(wg *sync.WaitGroup, pl *api.Playlist, block *menuBlock) {
+func (m *Model) loadSearchPlaylists(wg *sync.WaitGroup, client *api.YaMusicClient, pl *api.Playlist, block *menuBlock) {
 	defer wg.Done()
 
-	if m.client == nil {
+	if client == nil {
 		return
 	}
 
-	playlistTracks, err := m.client.PlaylistTracks(pl.Kind, pl.Owner.Uid, false)
+	playlistTracks, err := client.PlaylistTracks(pl.Kind, pl.Owner.Uid, false)
 	if err != nil {
-		sval, _ := m.searchDialog.SuggestionValue()
-		log.Print(log.LVL_ERROR, "failed to obtain search [%s] playlist [%s] tracks: %s", sval, pl.Title, err)
+		log.Print(log.LVL_ERROR, "failed to obtain playlist [%s] tracks: %s", pl.Title, err)
 		block.err = errors.New("search playlist tracks")
 		return
 	}

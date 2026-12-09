@@ -17,6 +17,46 @@ import (
 	"github.com/dece2183/yamusic-tui/ui/style"
 )
 
+type playlistAddedMsg struct {
+	createdPl     *playlist.Item
+	insertIndex   int
+	foundPlaylist *playlist.Item
+	foundIndex    int
+	updatedPl     api.Playlist
+	track         api.Track
+	err           error
+	errLabel      string
+}
+
+type playlistRenamedMsg struct {
+	pl      *playlist.Item
+	index   int
+	updated api.Playlist
+	newName string
+	err     error
+}
+
+type playlistRemovedMsg struct {
+	pl    *playlist.Item
+	index int
+	err   error
+}
+
+type playlistTrackRemovedMsg struct {
+	pl         *playlist.Item
+	plIndex    int
+	trackIndex int
+	updated    api.Playlist
+	err        error
+}
+
+type albumLoadedMsg struct {
+	pl    *playlist.Item
+	index int
+	album api.Album
+	err   error
+}
+
 func (m *Model) addPlaylistControl(msg search.Control) tea.Cmd {
 	var cmd tea.Cmd
 
@@ -25,7 +65,15 @@ func (m *Model) addPlaylistControl(msg search.Control) tea.Cmd {
 		m.isAddPlaylistActive = false
 
 		selectedPlaylist := m.playlists.SelectedItem()
-		if len(selectedPlaylist.Tracks) == 0 {
+		if selectedPlaylist == nil || len(selectedPlaylist.Tracks) == 0 {
+			return nil
+		}
+		trackIdx := m.tracklist.Index()
+		if trackIdx < 0 || trackIdx >= len(selectedPlaylist.Tracks) {
+			return nil
+		}
+		if m.client == nil {
+			m.tracker.ShowError("offline")
 			return nil
 		}
 
@@ -49,54 +97,49 @@ func (m *Model) addPlaylistControl(msg search.Control) tea.Cmd {
 			}
 		}
 
-		if foundPlaylist == nil {
-			pl, err := m.client.CreatePlaylist(inputVal, true)
+		if foundPlaylist != nil && selectedPlaylist.Kind == foundPlaylist.Kind {
+			return nil
+		}
+
+		client := m.client
+		selectedTrack := selectedPlaylist.Tracks[trackIdx]
+		selectedKind := selectedPlaylist.Kind
+
+		return func() tea.Msg {
+			var createdPl *playlist.Item
+			targetPl := foundPlaylist
+			if targetPl == nil {
+				pl, err := client.CreatePlaylist(inputVal, true)
+				if err != nil {
+					log.Print(log.LVL_ERROR, "failed to create playlist [%s]: %s", inputVal, err)
+					return playlistAddedMsg{err: err, errLabel: "playlist create"}
+				}
+				createdPl = &playlist.Item{
+					Name:     pl.Title,
+					Kind:     pl.Kind,
+					Revision: pl.Revision,
+					Active:   true,
+					Subitem:  true,
+				}
+				targetPl = createdPl
+			}
+			if selectedKind == targetPl.Kind {
+				return playlistAddedMsg{createdPl: createdPl, insertIndex: foundPlaylistIndex}
+			}
+			updatedPl, err := client.AddToPlaylist(targetPl.Kind, targetPl.Revision, len(targetPl.Tracks), selectedTrack.Id)
 			if err != nil {
-				log.Print(log.LVL_ERROR, "failed to create playlist [%s]: %s", inputVal, err)
-				m.tracker.ShowError("playlist create")
-				return nil
+				log.Print(log.LVL_ERROR, "failed to add track [%s] to playlist [%s]: %s", selectedTrack.Id, targetPl.Name, err)
+				return playlistAddedMsg{createdPl: createdPl, insertIndex: foundPlaylistIndex, err: err, errLabel: "playlist add"}
 			}
-
-			foundPlaylist = &playlist.Item{
-				Name:     pl.Title,
-				Kind:     pl.Kind,
-				Revision: pl.Revision,
-				Active:   true,
-				Subitem:  true,
-			}
-
-			m.playlists.InsertItem(foundPlaylistIndex, foundPlaylist)
-			if foundPlaylistIndex < m.playlists.Index() {
-				m.playlists.Select(m.playlists.Index() + 1)
-			}
-			if m.currentPlaylistIndex >= m.playlists.Index() {
-				m.currentPlaylistIndex += 1
+			return playlistAddedMsg{
+				createdPl:     createdPl,
+				insertIndex:   foundPlaylistIndex,
+				foundPlaylist: foundPlaylist,
+				foundIndex:    foundPlaylistIndex,
+				updatedPl:     updatedPl,
+				track:         selectedTrack,
 			}
 		}
-
-		if selectedPlaylist.Kind == foundPlaylist.Kind {
-			return nil
-		}
-
-		selectedTrack := &selectedPlaylist.Tracks[m.tracklist.Index()]
-		pl, err := m.client.AddToPlaylist(foundPlaylist.Kind, foundPlaylist.Revision, len(foundPlaylist.Tracks), selectedTrack.Id)
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to add track [%s] to playlist [%s]: %s", selectedTrack.Id, foundPlaylist.Name, err)
-			m.tracker.ShowError("playlist add")
-			return nil
-		}
-
-		foundPlaylist.Revision = pl.Revision
-		foundPlaylist.Tracks = append(foundPlaylist.Tracks, *selectedTrack)
-		cmd = m.playlists.SetItem(foundPlaylistIndex, foundPlaylist)
-
-		if m.currentPlaylistIndex >= 0 && foundPlaylist.IsSame(m.playlists.Items()[m.currentPlaylistIndex]) {
-			m.playQueue = foundPlaylist.Tracks
-			m.playQueueTrackIndex = foundPlaylist.CurrentTrack
-			m.indicateCurrentTrackPlaying(m.tracker.IsPlaying())
-		}
-
-		m.isAddPlaylistActive = false
 	case search.CANCEL:
 		m.isAddPlaylistActive = false
 	case search.UPDATE_SUGGESTIONS:
@@ -115,9 +158,50 @@ func (m *Model) addPlaylistControl(msg search.Control) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) renamePlaylistControl(msg input.Control) tea.Cmd {
-	var cmd tea.Cmd
+func (m *Model) handlePlaylistAddedMsg(msg playlistAddedMsg) tea.Cmd {
+	targetPl := msg.foundPlaylist
+	targetIdx := msg.foundIndex
+	if msg.createdPl != nil {
+		insertIdx := msg.insertIndex
+		if insertIdx < 0 {
+			insertIdx = len(m.playlists.Items())
+		}
+		m.playlists.InsertItem(insertIdx, msg.createdPl)
+		if insertIdx < m.playlists.Index() {
+			m.playlists.Select(m.playlists.Index() + 1)
+		}
+		if m.currentPlaylistIndex >= m.playlists.Index() {
+			m.currentPlaylistIndex += 1
+		}
+		targetPl = msg.createdPl
+		targetIdx = insertIdx
+	}
 
+	if msg.err != nil {
+		if msg.errLabel != "" {
+			m.tracker.ShowError(msg.errLabel)
+		}
+		return nil
+	}
+
+	if targetPl == nil || msg.track.Id == "" {
+		return nil
+	}
+
+	targetPl.Revision = msg.updatedPl.Revision
+	targetPl.Tracks = append(targetPl.Tracks, msg.track)
+	cmd := m.playlists.SetItem(targetIdx, targetPl)
+
+	items := m.playlists.Items()
+	if m.currentPlaylistIndex >= 0 && m.currentPlaylistIndex < len(items) && targetPl.IsSame(items[m.currentPlaylistIndex]) {
+		m.playQueue = targetPl.Tracks
+		m.playQueueTrackIndex = targetPl.CurrentTrack
+		m.indicateCurrentTrackPlaying(m.tracker.IsPlaying())
+	}
+	return cmd
+}
+
+func (m *Model) renamePlaylistControl(msg input.Control) tea.Cmd {
 	if msg != input.APPLY {
 		return nil
 	}
@@ -128,22 +212,38 @@ func (m *Model) renamePlaylistControl(msg input.Control) tea.Cmd {
 	}
 
 	selectedPlaylist := m.playlists.SelectedItem()
-	pl, err := m.client.RenamePlaylist(selectedPlaylist.Kind, newName)
-	if err != nil {
-		log.Print(log.LVL_ERROR, "failed to rename playlist [%s] to '%s': %s", selectedPlaylist.Name, newName, err)
+	if selectedPlaylist == nil || m.client == nil {
+		return nil
+	}
+	client := m.client
+	idx := m.playlists.Index()
+	kind := selectedPlaylist.Kind
+
+	return func() tea.Msg {
+		pl, err := client.RenamePlaylist(kind, newName)
+		return playlistRenamedMsg{
+			pl:      selectedPlaylist,
+			index:   idx,
+			updated: pl,
+			newName: newName,
+			err:     err,
+		}
+	}
+}
+
+func (m *Model) handlePlaylistRenamedMsg(msg playlistRenamedMsg) tea.Cmd {
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to rename playlist [%s] to '%s': %s", msg.pl.Name, msg.newName, msg.err)
 		m.tracker.ShowError("playlist rename")
 		return nil
 	}
-
-	selectedPlaylist.Name = pl.Title
-	selectedPlaylist.Revision = pl.Revision
-	m.playlists.SetItem(m.playlists.Index(), selectedPlaylist)
-
-	return cmd
+	msg.pl.Name = msg.updated.Title
+	msg.pl.Revision = msg.updated.Revision
+	return m.playlists.SetItem(msg.index, msg.pl)
 }
 
 func (m *Model) removeFromPlaylist(pl *playlist.Item, index int) tea.Cmd {
-	if index >= len(pl.Tracks) {
+	if pl == nil || index < 0 || index >= len(pl.Tracks) {
 		return nil
 	}
 
@@ -157,72 +257,111 @@ func (m *Model) removeFromPlaylist(pl *playlist.Item, index int) tea.Cmd {
 		selectedTrack := pl.Tracks[index]
 		return m.removeCache(&selectedTrack)
 	default:
-		var cmd tea.Cmd
+		if m.client == nil {
+			m.tracker.ShowError("offline")
+			return nil
+		}
+		client := m.client
+		plIndex := m.playlists.Index()
 
 		if len(pl.Tracks) < 2 {
-			err := m.client.RemovePlaylist(pl.Kind)
-			if err != nil {
-				log.Print(log.LVL_ERROR, "failed to remove playlist [%s]: %s", pl.Name, err)
-				m.tracker.ShowError("playlist remove")
-				return nil
-			}
-			if m.currentPlaylistIndex >= m.playlists.Index() {
-				m.currentPlaylistIndex -= 1
-			}
-			m.playlists.RemoveItem(m.playlists.Index())
-			if len(m.playlists.Items()) <= m.playlists.Index() {
-				m.playlists.Select(0)
-			}
-			m.displayPlaylist(m.playlists.SelectedItem())
-			return nil
-		}
-
-		newpl, err := m.client.RemoveFromPlaylist(pl.Kind, pl.Revision, index)
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to remove track [%s] from playlist [%s]: %s", pl.Tracks[index].Id, pl.Name, err)
-			m.tracker.ShowError("playlist remove track")
-			return nil
-		}
-
-		pl.Revision = newpl.Revision
-		pl.Tracks = slices.Delete(pl.Tracks, index, index+1)
-		if index >= len(pl.Tracks) {
-			pl.SelectedTrack = len(pl.Tracks) - 1
-		} else {
-			pl.SelectedTrack = index
-		}
-		deleteCurrentTrack := index == pl.CurrentTrack
-		if deleteCurrentTrack {
-			pl.CurrentTrack = -1
-		} else if pl.CurrentTrack > index {
-			pl.CurrentTrack--
-		}
-		cmd = m.playlists.SetItem(m.playlists.Index(), pl)
-		m.displayPlaylist(pl)
-
-		if m.currentPlaylistIndex >= 0 && pl.IsSame(m.playlists.Items()[m.currentPlaylistIndex]) {
-			m.playQueue = pl.Tracks
-			if deleteCurrentTrack {
-				m.playQueueTrackIndex -= 1
-			} else {
-				m.playQueueTrackIndex = pl.CurrentTrack
+			kind := pl.Kind
+			return func() tea.Msg {
+				err := client.RemovePlaylist(kind)
+				return playlistRemovedMsg{pl: pl, index: plIndex, err: err}
 			}
 		}
 
-		return cmd
+		kind := pl.Kind
+		rev := pl.Revision
+		return func() tea.Msg {
+			newpl, err := client.RemoveFromPlaylist(kind, rev, index)
+			return playlistTrackRemovedMsg{
+				pl:         pl,
+				plIndex:    plIndex,
+				trackIndex: index,
+				updated:    newpl,
+				err:        err,
+			}
+		}
 	}
+}
+
+func (m *Model) handlePlaylistRemovedMsg(msg playlistRemovedMsg) tea.Cmd {
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to remove playlist [%s]: %s", msg.pl.Name, msg.err)
+		m.tracker.ShowError("playlist remove")
+		return nil
+	}
+	if m.currentPlaylistIndex >= msg.index {
+		m.currentPlaylistIndex -= 1
+	}
+	m.playlists.RemoveItem(msg.index)
+	if len(m.playlists.Items()) <= m.playlists.Index() {
+		m.playlists.Select(0)
+	}
+	if sel := m.playlists.SelectedItem(); sel != nil {
+		m.displayPlaylist(sel)
+	}
+	return nil
+}
+
+func (m *Model) handlePlaylistTrackRemovedMsg(msg playlistTrackRemovedMsg) tea.Cmd {
+	pl := msg.pl
+	index := msg.trackIndex
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to remove track [%s] from playlist [%s]: %s", pl.Tracks[index].Id, pl.Name, msg.err)
+		m.tracker.ShowError("playlist remove track")
+		return nil
+	}
+	if index < 0 || index >= len(pl.Tracks) {
+		return nil
+	}
+
+	pl.Revision = msg.updated.Revision
+	pl.Tracks = slices.Delete(pl.Tracks, index, index+1)
+	if index >= len(pl.Tracks) {
+		pl.SelectedTrack = len(pl.Tracks) - 1
+	} else {
+		pl.SelectedTrack = index
+	}
+	deleteCurrentTrack := index == pl.CurrentTrack
+	if deleteCurrentTrack {
+		pl.CurrentTrack = -1
+	} else if pl.CurrentTrack > index {
+		pl.CurrentTrack--
+	}
+	cmd := m.playlists.SetItem(msg.plIndex, pl)
+	m.displayPlaylist(pl)
+
+	items := m.playlists.Items()
+	if m.currentPlaylistIndex >= 0 && m.currentPlaylistIndex < len(items) && pl.IsSame(items[m.currentPlaylistIndex]) {
+		m.playQueue = pl.Tracks
+		if deleteCurrentTrack {
+			m.playQueueTrackIndex -= 1
+		} else {
+			m.playQueueTrackIndex = pl.CurrentTrack
+		}
+	}
+
+	return cmd
 }
 
 func (m *Model) shufflePlaylist(pl *playlist.Item) tea.Cmd {
 	var cmds []tea.Cmd
-	if pl.Kind == playlist.NONE || pl.Kind == playlist.MYWAVE || len(pl.Tracks) == 0 {
+	if pl == nil || pl.Kind == playlist.NONE || pl.Kind == playlist.MYWAVE || len(pl.Tracks) == 0 {
 		return nil
 	}
 
 	currentTrackIndex := pl.CurrentTrack
 	selectedTrackIndex := pl.SelectedTrack
-	currentTrack := pl.Tracks[currentTrackIndex]
-	selectedTrack := pl.Tracks[selectedTrackIndex]
+	var currentTrack, selectedTrack api.Track
+	if currentTrackIndex >= 0 && currentTrackIndex < len(pl.Tracks) {
+		currentTrack = pl.Tracks[currentTrackIndex]
+	}
+	if selectedTrackIndex >= 0 && selectedTrackIndex < len(pl.Tracks) {
+		selectedTrack = pl.Tracks[selectedTrackIndex]
+	}
 
 	tracks := make([]api.Track, len(pl.Tracks))
 	trackList := make([]tracklist.Item, len(pl.Tracks))
@@ -231,7 +370,7 @@ func (m *Model) shufflePlaylist(pl *playlist.Item) tea.Cmd {
 	for i, v := range perm {
 		tracks[v] = pl.Tracks[i]
 		trackList[v] = tracklist.NewItem(&tracks[v])
-		if currentTrack.Id == tracks[v].Id {
+		if currentTrackIndex >= 0 && currentTrack.Id == tracks[v].Id {
 			currentTrackIndex = v
 		}
 		if selectedTrackIndex >= 0 && selectedTrack.Id == tracks[v].Id {
@@ -277,37 +416,58 @@ func (m *Model) playSelected() tea.Cmd {
 	if m.albumListActive() {
 		return m.openAlbum(m.tracklist.Index())
 	}
-	m.playSelectedPlaylist(m.tracklist.Index())
-	return nil
+	return m.playSelectedPlaylist(m.tracklist.Index())
 }
 
 func (m *Model) openAlbum(index int) tea.Cmd {
 	pl := m.playlists.SelectedItem()
-	if index < 0 || index >= len(pl.Albums) {
+	if pl == nil || index < 0 || index >= len(pl.Albums) {
 		return nil
 	}
 
 	if len(pl.Albums[index].Volumes) == 0 && m.client != nil && pl.Albums[index].Id > 0 {
-		fullAlbum, err := m.client.Album(pl.Albums[index].Id, true)
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to load album [%d] tracks: %s", pl.Albums[index].Id, err)
-			m.tracker.ShowError("album tracks")
-			return nil
-		}
-		pl.Albums[index].Volumes = fullAlbum.Volumes
-		if len(fullAlbum.Artists) > 0 {
-			pl.Albums[index].Artists = fullAlbum.Artists
+		client := m.client
+		albumId := pl.Albums[index].Id
+		return func() tea.Msg {
+			fullAlbum, err := client.Album(albumId, true)
+			return albumLoadedMsg{
+				pl:    pl,
+				index: index,
+				album: fullAlbum,
+				err:   err,
+			}
 		}
 	}
 
+	return m.applyAlbumOpen(pl, index)
+}
+
+func (m *Model) handleAlbumLoadedMsg(msg albumLoadedMsg) tea.Cmd {
+	if msg.err != nil {
+		log.Print(log.LVL_ERROR, "failed to load album [%d] tracks: %s", msg.pl.Albums[msg.index].Id, msg.err)
+		m.tracker.ShowError("album tracks")
+		return nil
+	}
+	if msg.pl == nil || msg.index < 0 || msg.index >= len(msg.pl.Albums) {
+		return nil
+	}
+	msg.pl.Albums[msg.index].Volumes = msg.album.Volumes
+	if len(msg.album.Artists) > 0 {
+		msg.pl.Albums[msg.index].Artists = msg.album.Artists
+	}
+	return m.applyAlbumOpen(msg.pl, msg.index)
+}
+
+func (m *Model) applyAlbumOpen(pl *playlist.Item, index int) tea.Cmd {
 	var albumTracks []api.Track
 	for _, volume := range pl.Albums[index].Volumes {
 		albumTracks = append(albumTracks, volume...)
 	}
 
 	var isCurrentAlbum bool
-	if m.currentPlaylistIndex > 0 {
-		currentPlaylist := m.playlists.Items()[m.currentPlaylistIndex]
+	items := m.playlists.Items()
+	if m.currentPlaylistIndex >= 0 && m.currentPlaylistIndex < len(items) {
+		currentPlaylist := items[m.currentPlaylistIndex]
 		if currentPlaylist.IsSame(pl) && index == m.currentAlbumIndex {
 			isCurrentAlbum = true
 		}
@@ -427,11 +587,12 @@ func (m *Model) displayPlaylist(pl *playlist.Item) {
 }
 
 func (m *Model) indicateCurrentTrackPlaying(playing bool) {
-	if m.currentPlaylistIndex < 0 {
+	items := m.playlists.Items()
+	if m.currentPlaylistIndex < 0 || m.currentPlaylistIndex >= len(items) {
 		return
 	}
 
-	currentPlaylist := m.playlists.Items()[m.currentPlaylistIndex]
+	currentPlaylist := items[m.currentPlaylistIndex]
 	if !currentPlaylist.IsSame(m.playlists.SelectedItem()) || currentPlaylist.CurrentTrack < 0 {
 		return
 	}

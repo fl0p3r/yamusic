@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,10 +23,15 @@ import (
 )
 
 const (
-	_RESPONSE_TIMEOUT   = 2500 * time.Millisecond
-	_TRACK_READ_TIMEOUT = 1500 * time.Millisecond
+	_DIAL_TIMEOUT       = 5 * time.Second
+	_TLS_TIMEOUT        = 5 * time.Second
+	_RESPONSE_TIMEOUT   = 5 * time.Second
+	_REQUEST_TIMEOUT    = 12 * time.Second
+	_TRACK_READ_TIMEOUT = 5 * time.Second
 	_TIMESTAMP_FORMAT   = "2006-01-02T15:04:05.999Z"
 )
+
+var errNilClient = errors.New("client is nil")
 
 var mTLSConfig = &tls.Config{
 	CipherSuites: []uint16{
@@ -49,16 +55,33 @@ var mTLSConfig = &tls.Config{
 	// MaxVersion: tls.VersionTLS12,
 }
 
-var httpClient = http.Client{Transport: &http.Transport{
-	TLSClientConfig:       mTLSConfig,
-	ResponseHeaderTimeout: _RESPONSE_TIMEOUT,
-}}
+func newHTTPTransport() *http.Transport {
+	return &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   _DIAL_TIMEOUT,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSClientConfig:       mTLSConfig.Clone(),
+		TLSHandshakeTimeout:   _TLS_TIMEOUT,
+		ResponseHeaderTimeout: _RESPONSE_TIMEOUT,
+		IdleConnTimeout:       30 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+var httpClient = http.Client{Transport: newHTTPTransport()}
 
 func nowTimestamp() string {
 	return time.Now().Format(_TIMESTAMP_FORMAT)
 }
 
 func proccessRequest[RetT any](req *http.Request) (result RetT, invInfo InvocInfo, err error) {
+	if _, hasDeadline := req.Context().Deadline(); !hasDeadline {
+		ctx, cancel := context.WithTimeout(req.Context(), _REQUEST_TIMEOUT)
+		defer cancel()
+		req = req.WithContext(ctx)
+	}
+
 	req.Header.Add("x-Yandex-Music-Client", "YandexMusicAndroid/24024312")
 	req.Header.Add("User-Agent", "okhttp/4.12.0")
 
@@ -76,7 +99,10 @@ func proccessRequest[RetT any](req *http.Request) (result RetT, invInfo InvocInf
 		}
 
 		dec := json.NewDecoder(resp.Body)
-		dec.Decode(&respBody)
+		if derr := dec.Decode(&respBody); derr != nil {
+			err = fmt.Errorf("decode response: %w", derr)
+			return
+		}
 
 		invInfo = respBody.InvocationInfo
 		result = respBody.Result
@@ -87,14 +113,20 @@ func proccessRequest[RetT any](req *http.Request) (result RetT, invInfo InvocInf
 		}
 
 		dec := json.NewDecoder(resp.Body)
-		dec.Decode(&respBody)
+		if derr := dec.Decode(&respBody); derr != nil {
+			err = fmt.Errorf("bad request (decode error: %w)", derr)
+			return
+		}
 
 		invInfo = respBody.InvocationInfo
 		err = respBody.Error
 	case http.StatusUnauthorized:
 		var respBody UnauthorizedError
 		dec := json.NewDecoder(resp.Body)
-		dec.Decode(&respBody)
+		if derr := dec.Decode(&respBody); derr != nil {
+			err = fmt.Errorf("unauthorized (decode error: %w)", derr)
+			return
+		}
 		err = respBody
 		invInfo.ReqId = respBody.RequestId
 	default:
@@ -194,17 +226,18 @@ func downloadRequest(token, reqUrl, mimeType string) (body io.ReadCloser, conten
 }
 
 func createTrackUrl(info fullDownloadInfo, codec string) string {
-	trackUrl := "XGRlBW9FXlekgbPrRHuSiA" + info.Path[1:] + info.S
+	path := info.Path
+	if len(path) > 0 && path[0] == '/' {
+		path = path[1:]
+	}
+	trackUrl := "XGRlBW9FXlekgbPrRHuSiA" + path + info.S
 	hashSum := md5.Sum([]byte(trackUrl))
 	hashedUrl := hex.EncodeToString(hashSum[:])
 	return "https://" + info.Host + "/get-" + codec + "/" + hashedUrl + "/" + info.Ts + info.Path
 }
 
 func SetupClient(proxyUrl string, certPool *x509.CertPool) {
-	transport := &http.Transport{
-		TLSClientConfig:       mTLSConfig,
-		ResponseHeaderTimeout: _RESPONSE_TIMEOUT,
-	}
+	transport := newHTTPTransport()
 
 	if len(proxyUrl) > 0 {
 		parsedUrl, err := url.Parse(proxyUrl)
@@ -235,7 +268,14 @@ func Token(username, password string) (token string, err error) {
 	if err != nil {
 		return
 	}
-	resp, err := http.Post(servPath, "application/x-www-form-urlencoded", strings.NewReader(params.Encode()))
+	ctx, cancel := context.WithTimeout(context.Background(), _REQUEST_TIMEOUT)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, servPath, strings.NewReader(params.Encode()))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return
 	}
@@ -275,17 +315,31 @@ func TrackCoverLink(track *Track, size int) string {
 }
 
 func DownloadTrackCover(dst io.Writer, track *Track, size int) (string, error) {
-	url := TrackCoverLink(track, size)
-	if len(url) == 0 {
+	if track == nil {
+		return "", errors.New("track is nil")
+	}
+	coverUrl := TrackCoverLink(track, size)
+	if len(coverUrl) == 0 {
 		return "", errors.New("cover not presented")
 	}
 
-	resp, err := http.Get(url)
+	ctx, cancel := context.WithTimeout(context.Background(), _REQUEST_TIMEOUT)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverUrl, nil)
 	if err != nil {
 		return "", err
 	}
 
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("cover HTTP %d", resp.StatusCode)
+	}
+
 	_, err = io.Copy(dst, resp.Body)
 	return resp.Header.Get("Content-Type"), err
 }
@@ -308,11 +362,17 @@ func NewClient(name, token string) (*YaMusicClient, error) {
 }
 
 func (client *YaMusicClient) Tracks(trackIds []string) (tracks []Track, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	tracks, _, err = postRequest[[]Track](client.token, "/tracks", url.Values{"track-ids": trackIds, "with-positions": {"false"}})
 	return
 }
 
 func (client *YaMusicClient) CreatePlaylist(name string, public bool) (playlist Playlist, err error) {
+	if client == nil {
+		return playlist, errNilClient
+	}
 	var visibility string
 	if public {
 		visibility = "public"
@@ -327,6 +387,9 @@ func (client *YaMusicClient) CreatePlaylist(name string, public bool) (playlist 
 }
 
 func (client *YaMusicClient) RenamePlaylist(kind uint64, newName string) (playlist Playlist, err error) {
+	if client == nil {
+		return playlist, errNilClient
+	}
 	playlist, _, err = postRequest[Playlist](client.token, fmt.Sprintf("/users/%d/playlists/%d/name", client.userid, kind), url.Values{
 		"value": {newName},
 	})
@@ -334,11 +397,17 @@ func (client *YaMusicClient) RenamePlaylist(kind uint64, newName string) (playli
 }
 
 func (client *YaMusicClient) RemovePlaylist(kind uint64) error {
+	if client == nil {
+		return errNilClient
+	}
 	_, _, err := postRequest[string](client.token, fmt.Sprintf("/users/%d/playlists/%d/delete", client.userid, kind), nil)
 	return err
 }
 
 func (client *YaMusicClient) AddToPlaylist(kind uint64, revision, pos int, trackId string) (playlist Playlist, err error) {
+	if client == nil {
+		return playlist, errNilClient
+	}
 	playlist, _, err = postRequest[Playlist](client.token, fmt.Sprintf("/users/%d/playlists/%d/change-relative", client.userid, kind), url.Values{
 		"diff":     {fmt.Sprintf(`{"diff":{"op":"insert","at":%d,"tracks":[{"id":"%s"}]}}`, pos, trackId)},
 		"revision": {fmt.Sprint(revision)},
@@ -347,6 +416,9 @@ func (client *YaMusicClient) AddToPlaylist(kind uint64, revision, pos int, track
 }
 
 func (client *YaMusicClient) RemoveFromPlaylist(kind uint64, revision, pos int) (playlist Playlist, err error) {
+	if client == nil {
+		return playlist, errNilClient
+	}
 	playlist, _, err = postRequest[Playlist](client.token, fmt.Sprintf("/users/%d/playlists/%d/change-relative", client.userid, kind), url.Values{
 		"diff":     {fmt.Sprintf(`{"diff":{"op":"delete","from":%d,"to":%d}}`, pos, pos+1)},
 		"revision": {fmt.Sprint(revision)},
@@ -355,16 +427,25 @@ func (client *YaMusicClient) RemoveFromPlaylist(kind uint64, revision, pos int) 
 }
 
 func (client *YaMusicClient) ListPlaylists() (playlists []Playlist, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	playlists, _, err = getRequest[[]Playlist](client.token, fmt.Sprintf("/users/%d/playlists/list", client.userid), nil)
 	return
 }
 
 func (client *YaMusicClient) Playlist(kind uint64) (playlist Playlist, err error) {
+	if client == nil {
+		return playlist, errNilClient
+	}
 	playlist, _, err = getRequest[Playlist](client.token, fmt.Sprintf("/users/%d/playlists/%d", client.userid, kind), nil)
 	return
 }
 
 func (client *YaMusicClient) PlaylistTracks(kind uint64, userId uint64, mixed bool) (tracks []Track, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	params := url.Values{
 		"kinds":       {fmt.Sprint(kind)},
 		"mixed":       {fmt.Sprint(mixed)},
@@ -381,8 +462,8 @@ func (client *YaMusicClient) PlaylistTracks(kind uint64, userId uint64, mixed bo
 		return
 	}
 
-	tracks = make([]Track, 0, playlists[0].TrackCount)
-	for i := 0; i < playlists[0].TrackCount; i++ {
+	tracks = make([]Track, 0, len(playlists[0].Tracks))
+	for i := range playlists[0].Tracks {
 		tracks = append(tracks, playlists[0].Tracks[i].Track)
 	}
 
@@ -431,10 +512,16 @@ func (client *YaMusicClient) StationFeedback(feedType string, stationId StationI
 }
 
 func (client *YaMusicClient) RotorNewSession(id StationId) (tracks StationTracks, err error) {
+	if client == nil {
+		return tracks, errNilClient
+	}
 	return client.RotorNewSessionSeeds([]string{id.String()})
 }
 
 func (client *YaMusicClient) RotorNewSessionSeeds(seeds []string) (tracks StationTracks, err error) {
+	if client == nil {
+		return tracks, errNilClient
+	}
 	body := map[string]interface{}{
 		"includeTracksInResponse": true,
 		"includeWaveModel":        false,
@@ -450,6 +537,9 @@ func (client *YaMusicClient) RotorNewSessionSeeds(seeds []string) (tracks Statio
 }
 
 func (client *YaMusicClient) RotorSessionFeedback(sessionId string, feedback *RotorFeedback) (err error) {
+	if client == nil || feedback == nil || sessionId == "" {
+		return nil
+	}
 	_, _, err = postRequestJson[interface{}](client.token,
 		fmt.Sprintf("/rotor/session/%s/feedback", sessionId),
 		nil,
@@ -459,9 +549,16 @@ func (client *YaMusicClient) RotorSessionFeedback(sessionId string, feedback *Ro
 }
 
 func (client *YaMusicClient) RotorSessionTracks(sessionId string, feedbacks []*RotorFeedback, trackQueue []Track) (tracks StationTracks, err error) {
+	if client == nil {
+		return tracks, errNilClient
+	}
 	queue := make([]string, len(trackQueue))
 	for i := range trackQueue {
-		queue[i] = fmt.Sprintf("%s:%d", trackQueue[i].Id, trackQueue[i].Albums[0].Id)
+		if len(trackQueue[i].Albums) > 0 {
+			queue[i] = fmt.Sprintf("%s:%d", trackQueue[i].Id, trackQueue[i].Albums[0].Id)
+		} else {
+			queue[i] = trackQueue[i].Id
+		}
 	}
 	body := map[string]interface{}{
 		"feedbacks": feedbacks,
@@ -476,6 +573,9 @@ func (client *YaMusicClient) RotorSessionTracks(sessionId string, feedbacks []*R
 }
 
 func (client *YaMusicClient) PlayTrack(track *Track, fromCache bool) (err error) {
+	if client == nil || track == nil {
+		return errNilClient
+	}
 	queryParams := url.Values{
 		"uid":                  {fmt.Sprint(client.userid)},
 		"from":                 {client.name},
@@ -491,6 +591,9 @@ func (client *YaMusicClient) PlayTrack(track *Track, fromCache bool) (err error)
 }
 
 func (client *YaMusicClient) LikedTracks() (tracks []LikeTrackInfo, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	desc, _, err := getRequest[LikesDesc](client.token, fmt.Sprintf("/users/%d/likes/tracks", client.userid), nil)
 	if err != nil {
 		return
@@ -500,11 +603,17 @@ func (client *YaMusicClient) LikedTracks() (tracks []LikeTrackInfo, err error) {
 }
 
 func (client *YaMusicClient) LikedAlbums() (albums []LikeAlbumInfo, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	albums, _, err = getRequest[[]LikeAlbumInfo](client.token, fmt.Sprintf("/users/%d/likes/albums", client.userid), nil)
 	return
 }
 
 func (client *YaMusicClient) PinnedAlbums() (albums []PinInfo, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	desc, _, err := getRequest[PinsDesc](client.token, "/pins", nil)
 	if err != nil {
 		return
@@ -518,26 +627,41 @@ func (client *YaMusicClient) PinnedAlbums() (albums []PinInfo, err error) {
 }
 
 func (client *YaMusicClient) LikeTrack(trackId string) (err error) {
+	if client == nil {
+		return errNilClient
+	}
 	_, _, err = postRequest[interface{}](client.token, fmt.Sprintf("/users/%d/likes/tracks/add-multiple", client.userid), url.Values{"track-ids": {trackId}})
 	return
 }
 
 func (client *YaMusicClient) UnlikeTrack(trackId string) (err error) {
+	if client == nil {
+		return errNilClient
+	}
 	_, _, err = postRequest[interface{}](client.token, fmt.Sprintf("/users/%d/likes/tracks/remove", client.userid), url.Values{"track-ids": {trackId}})
 	return
 }
 
 func (client *YaMusicClient) DislikeTrack(trackId string) (err error) {
+	if client == nil {
+		return errNilClient
+	}
 	_, _, err = postRequest[interface{}](client.token, fmt.Sprintf("/users/%d/dislikes/tracks/add-multiple", client.userid), url.Values{"track-ids": {trackId}})
 	return
 }
 
 func (client *YaMusicClient) TrackDownloadInfo(trackId string) (dowInfos []TrackDownloadInfo, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	dowInfos, _, err = getRequest[[]TrackDownloadInfo](client.token, fmt.Sprintf("/tracks/%s/download-info", trackId), nil)
 	return
 }
 
 func (client *YaMusicClient) DownloadTrack(dowInfo TrackDownloadInfo) (track io.ReadCloser, fileSize int64, err error) {
+	if client == nil {
+		return nil, 0, errNilClient
+	}
 	fullInfoBody, _, err := downloadRequest(client.token, dowInfo.DownloadInfoUrl+"&format=json", "application/json")
 	if err != nil {
 		return
@@ -569,6 +693,9 @@ func (client *YaMusicClient) DownloadTrack(dowInfo TrackDownloadInfo) (track io.
 }
 
 func (client *YaMusicClient) ArtistTracks(artistId uint64, page, pageSize int) (tracks PagedTracks, err error) {
+	if client == nil {
+		return tracks, errNilClient
+	}
 	tracks, _, err = getRequest[PagedTracks](client.token,
 		fmt.Sprintf("/artists/%d/tracks", artistId),
 		url.Values{"page": {fmt.Sprint(page)}, "page-size": {fmt.Sprint(pageSize)}},
@@ -577,11 +704,17 @@ func (client *YaMusicClient) ArtistTracks(artistId uint64, page, pageSize int) (
 }
 
 func (client *YaMusicClient) ArtistPopularTracks(artistId uint64) (tracks ArtistTracks, err error) {
+	if client == nil {
+		return tracks, errNilClient
+	}
 	tracks, _, err = getRequest[ArtistTracks](client.token, fmt.Sprintf("/artists/%d/track-ids-by-rating", artistId), nil)
 	return
 }
 
 func (client *YaMusicClient) ArtistAlbums(artistId uint64) (albums []Album, err error) {
+	if client == nil {
+		return nil, errNilClient
+	}
 	var pages PagedAlbums
 	pages, _, err = getRequest[PagedAlbums](client.token, fmt.Sprintf("/artists/%d/direct-albums", artistId), nil)
 	if err != nil {
@@ -592,6 +725,9 @@ func (client *YaMusicClient) ArtistAlbums(artistId uint64) (albums []Album, err 
 }
 
 func (client *YaMusicClient) Album(albumId uint64, withTracks bool) (album Album, err error) {
+	if client == nil {
+		return album, errNilClient
+	}
 	path := fmt.Sprintf("/albums/%d", albumId)
 	if withTracks {
 		path += "/with-tracks"
@@ -642,6 +778,9 @@ func (client *YaMusicClient) SearchWaves(request string) ([]WaveSearchItem, erro
 }
 
 func (client *YaMusicClient) TrackLyricsRequest(trackId string) (LRCLyrics []LyricPair, err error) {
+	if client == nil {
+		return []LyricPair{}, errNilClient
+	}
 	timestamp := fmt.Sprintf("%d", time.Now().Unix())
 	// scary algorithm to sign the request (required for lyrics)
 	message := trackId + timestamp
@@ -653,9 +792,22 @@ func (client *YaMusicClient) TrackLyricsRequest(trackId string) (LRCLyrics []Lyr
 	if err != nil {
 		return []LyricPair{}, err
 	}
-	LRCLyricsResponse, err := http.Get(lyrics.DownloadUrl)
+	if lyrics.DownloadUrl == "" {
+		return []LyricPair{}, errors.New("empty lyrics download url")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), _REQUEST_TIMEOUT)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lyrics.DownloadUrl, nil)
 	if err != nil {
 		return []LyricPair{}, err
+	}
+	LRCLyricsResponse, err := httpClient.Do(req)
+	if err != nil {
+		return []LyricPair{}, err
+	}
+	defer LRCLyricsResponse.Body.Close()
+	if LRCLyricsResponse.StatusCode != http.StatusOK {
+		return []LyricPair{}, fmt.Errorf("lyrics HTTP %d", LRCLyricsResponse.StatusCode)
 	}
 	data, err := io.ReadAll(LRCLyricsResponse.Body)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dece2183/yamusic-tui/api"
@@ -80,6 +81,7 @@ type Model struct {
 	playerContext  *oto.Context
 	player         *oto.Player
 	trackWrapper   *readWrapper
+	mu             sync.Mutex
 
 	program  *tea.Program
 	likesMap *map[string]bool
@@ -506,7 +508,6 @@ func (m *Model) Update(message tea.Msg) (*Model, tea.Cmd) {
 
 		case controls.PlayerCache.Contains(keypress):
 			if !m.IsStoped() {
-				m.trackWrapper.trackBuffer.BufferAll()
 				cmds = append(cmds, model.Cmd(CACHE_TRACK))
 			}
 
@@ -605,12 +606,14 @@ func (m *Model) SetVolume(v float64) {
 	} else if v > 1-_VOLUME_SNAP_THRESHOLD {
 		v = 1
 	}
+	m.mu.Lock()
 	m.volume = v
 	gain := toAudioGain(m.volume)
 	m.volumeIncremet = gain / _VOLUME_FADE_STEPS
 	if m.player != nil && !m.paused {
 		m.player.SetVolume(gain)
 	}
+	m.mu.Unlock()
 	config.Current.Volume = m.volume
 	config.Save()
 }
@@ -627,15 +630,23 @@ func (m *Model) Volume() float64 {
 
 func (m *Model) StartTrack(track *api.Track, reader *stream.BufferedStream, lyrics []api.LyricPair) {
 	m.showError = false
-	m.volume = config.Current.Volume
-	m.volumeIncremet = toAudioGain(m.volume) / _VOLUME_FADE_STEPS
 
 	if m.player != nil {
 		m.Stop()
 	}
 
+	if err := m.trackWrapper.NewReader(reader); err != nil {
+		m.ShowError("track decode")
+		if reader != nil {
+			_ = reader.Close()
+		}
+		return
+	}
+
+	m.mu.Lock()
+	m.volume = config.Current.Volume
+	m.volumeIncremet = toAudioGain(m.volume) / _VOLUME_FADE_STEPS
 	m.track = *track
-	m.trackWrapper.NewReader(reader)
 	m.player = m.playerContext.NewPlayer(m.trackWrapper)
 	m.player.SetVolume(0)
 	m.player.Play()
@@ -643,27 +654,35 @@ func (m *Model) StartTrack(track *api.Track, reader *stream.BufferedStream, lyri
 	m.paused = false
 	m.playtime = 0
 	m.playStarted = time.Now()
+	m.mu.Unlock()
 }
 
 func (m *Model) Stop() {
-	if m.player == nil {
+	m.mu.Lock()
+	player := m.player
+	if player == nil {
+		m.mu.Unlock()
 		return
 	}
 
-	if m.player.IsPlaying() {
-		m.player.SetVolume(0)
-		m.player.Pause()
+	if player.IsPlaying() {
+		player.SetVolume(0)
+		player.Pause()
 	}
 
-	if m.trackWrapper.trackBuffer.Error() != nil {
+	if m.trackWrapper != nil && m.trackWrapper.trackBuffer != nil && m.trackWrapper.trackBuffer.Error() != nil {
 		m.ShowError("track buffering")
 	}
 
-	m.trackWrapper.Close()
-	m.player.Close()
 	m.player = nil
 	m.playtime += time.Since(m.playStarted)
 	m.paused = true
+	m.mu.Unlock()
+
+	if m.trackWrapper != nil {
+		m.trackWrapper.Close()
+	}
+	player.Close()
 }
 
 func (m *Model) IsPlaying() bool {
@@ -679,6 +698,8 @@ func (m *Model) CurrentTrack() *api.Track {
 }
 
 func (m *Model) Play() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.player == nil || m.trackWrapper.trackBuffer == nil {
 		return
 	}
@@ -686,7 +707,7 @@ func (m *Model) Play() {
 		return
 	}
 	m.volume = config.Current.Volume
-	m.volumeIncremet = m.volume / _VOLUME_FADE_STEPS
+	m.volumeIncremet = toAudioGain(m.volume) / _VOLUME_FADE_STEPS
 	m.player.SetVolume(0)
 	m.player.Play()
 	m.paused = false
@@ -694,6 +715,8 @@ func (m *Model) Play() {
 }
 
 func (m *Model) Pause() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.player == nil || m.trackWrapper.trackBuffer == nil {
 		return
 	}
@@ -809,6 +832,9 @@ func (m *Model) ToggleRepeat() string {
 }
 
 func (m *Model) volumeFadeTick() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if m.player == nil || !m.player.IsPlaying() {
 		return
 	}

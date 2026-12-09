@@ -3,49 +3,40 @@ package api
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"time"
 )
 
+// TimeLimitedReader cancels ctx if a single Read call blocks longer than timeout.
 type TimeLimitedReader struct {
-	timer   *time.Timer
 	timeout time.Duration
 	cancel  context.CancelFunc
-	ctx     context.Context
 	body    io.ReadCloser
+	closed  atomic.Bool
 }
 
 func NewTimeLimitedReader(r io.ReadCloser, ctx context.Context, ctxCancel context.CancelFunc, timeout time.Duration) *TimeLimitedReader {
-	tr := &TimeLimitedReader{
-		timer:   time.NewTimer(timeout),
+	return &TimeLimitedReader{
 		timeout: timeout,
 		cancel:  ctxCancel,
-		ctx:     ctx,
 		body:    r,
 	}
-
-	go tr.deadline()
-	return tr
 }
 
 func (r *TimeLimitedReader) Read(dest []byte) (int, error) {
-	r.timer.Reset(r.timeout)
-	return r.body.Read(dest)
+	if r.closed.Load() {
+		return 0, io.EOF
+	}
+	timer := time.AfterFunc(r.timeout, func() {
+		r.cancel()
+	})
+	n, err := r.body.Read(dest)
+	timer.Stop()
+	return n, err
 }
 
 func (r *TimeLimitedReader) Close() error {
+	r.closed.Store(true)
 	r.cancel()
-	r.timer.Stop()
 	return r.body.Close()
-}
-
-func (r *TimeLimitedReader) deadline() {
-	for {
-		select {
-		case <-r.timer.C:
-			r.cancel()
-			return
-		case <-r.ctx.Done():
-			return
-		}
-	}
 }
