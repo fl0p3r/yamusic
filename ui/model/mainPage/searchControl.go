@@ -115,6 +115,10 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 				Artist:        &artist,
 				SelectedAlbum: -1,
 			}
+			if i == 0 && len(res.Tracks.Results) > 0 {
+				card.ArtistAllTracks = res.Tracks.Results
+				card.ArtistAllLoaded = true
+			}
 			artistBlocks[i].items = []*playlist.Item{card}
 			if i == 0 {
 				wg.Add(1)
@@ -276,18 +280,18 @@ func (m *Model) fetchArtistCardData(pl *playlist.Item) {
 }
 
 func (m *Model) fetchArtistAllTracks(pl *playlist.Item) {
-	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Id == 0 {
+	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Name == "" {
 		return
 	}
-	res, err := m.client.ArtistTracks(pl.Artist.Id, 0, 50)
+	res, err := m.client.Search(pl.Artist.Name, api.SEARCH_TRACK)
 	if err != nil {
-		log.Print(log.LVL_ERROR, "failed to obtain artist [%s] all tracks: %s", pl.Artist.Name, err)
+		log.Print(log.LVL_ERROR, "failed to search artist [%s] tracks: %s", pl.Artist.Name, err)
 		return
 	}
-	pl.ArtistAllTracks = res.Tracks
+	pl.ArtistAllTracks = res.Tracks.Results
 	pl.ArtistAllLoaded = true
 	if pl.ArtistTab == 2 {
-		pl.Tracks = res.Tracks
+		pl.Tracks = res.Tracks.Results
 	}
 }
 

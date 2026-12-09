@@ -374,7 +374,7 @@ func (m *Model) displayPlaylist(pl *playlist.Item) {
 			case pl.ArtistTab == 1:
 				m.tracklist.Title = title + " · Albums"
 			case pl.ArtistTab == 2:
-				m.tracklist.Title = title + " · All tracks"
+				m.tracklist.Title = title + " · Search"
 			default:
 				m.tracklist.Title = title + " · Popular"
 			}

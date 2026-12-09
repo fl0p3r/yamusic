@@ -246,7 +246,7 @@ func (m *Model) renderArtistHeader(width int) string {
 	}
 
 	// Line 2: Tabs
-	tabLabels := []string{"[1] Popular", "[2] Albums", "[3] All tracks"}
+	tabLabels := []string{"[1] Popular", "[2] Albums", "[3] Search"}
 	var renderedTabs []string
 	for i, lbl := range tabLabels {
 		if i == m.ArtistTab {

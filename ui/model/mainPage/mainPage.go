@@ -1008,7 +1008,7 @@ func (m *Model) renderHelpModal() string {
 		row("Ctrl+↑ / Ctrl+↓", "Switch playlist / wave"),
 		row("Ctrl+f", "Search tracks, artists & mood waves"),
 		row("Ctrl+j", "Open artist card for selected track"),
-		row("1 / 2 / 3", "Artist card tabs (Popular / Albums / All)"),
+		row("1 / 2 / 3", "Artist card tabs (Popular / Albums / Search)"),
 		row("Backspace", "Back from album to albums list"),
 		row("w / A", "Start wave on selected track / artist"),
 		row("W / Ctrl+w", "Open My Wave settings"),
