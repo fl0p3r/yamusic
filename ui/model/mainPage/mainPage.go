@@ -258,6 +258,14 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.indicateCurrentTrackPlaying(true)
 
 			m.tracklist.Shufflable = (selectedPlaylist.Kind != playlist.NONE && selectedPlaylist.Kind != playlist.MYWAVE && len(selectedPlaylist.Tracks) > 0)
+			if selectedPlaylist.Kind == playlist.ARTIST && !selectedPlaylist.ArtistLoaded && !m.isLoading {
+				m.isLoading = true
+				go func(pl *playlist.Item) {
+					defer m.Send(LOADING_DONE)
+					m.fetchArtistCardData(pl)
+				}(selectedPlaylist)
+				cmds = append(cmds, m.spinner.Tick)
+			}
 			cmds = append(cmds, m.scheduleSixelDraw())
 		case playlist.RENAME:
 			selectedPlaylist := m.playlists.SelectedItem()
@@ -298,19 +306,11 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			track := m.tracklist.SelectedItem()
-			if track.Track == nil {
+			if track.Track == nil || len(track.Track.Artists) == 0 {
 				break
 			}
-			searchRes := api.SearchResult{
-				Artists: api.SearchResultArtists{
-					Results: track.Track.Artists,
-				},
-			}
-			searchConf := config.Search{
-				Artists: true,
-			}
 			m.isLoading = true
-			go m.displaySearchResults(searchRes, nil, &searchConf)
+			go m.openArtistCards(track.Track.Artists)
 			cmds = append(cmds, m.spinner.Tick)
 		case tracklist.ADD_TO_PLAYLIST:
 			if m.albumListActive() {
@@ -359,6 +359,20 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.indicateCurrentTrackPlaying(true)
 				cmd = m.playlists.SetItem(m.playlists.Index(), selectedPlaylist)
 				cmds = append(cmds, cmd)
+			}
+		case tracklist.ARTIST_TAB_POPULAR:
+			cmds = append(cmds, m.switchArtistTab(0))
+		case tracklist.ARTIST_TAB_ALBUMS:
+			cmds = append(cmds, m.switchArtistTab(1))
+		case tracklist.ARTIST_TAB_ALL:
+			cmds = append(cmds, m.switchArtistTab(2))
+		case tracklist.ARTIST_TAB_PREV:
+			if pl := m.playlists.SelectedItem(); pl != nil && pl.Kind == playlist.ARTIST {
+				cmds = append(cmds, m.switchArtistTab((pl.ArtistTab+2)%3))
+			}
+		case tracklist.ARTIST_TAB_NEXT:
+			if pl := m.playlists.SelectedItem(); pl != nil && pl.Kind == playlist.ARTIST {
+				cmds = append(cmds, m.switchArtistTab((pl.ArtistTab+1)%3))
 			}
 		}
 
@@ -993,6 +1007,9 @@ func (m *Model) renderHelpModal() string {
 		row("Enter", "Play selected track"),
 		row("Ctrl+↑ / Ctrl+↓", "Switch playlist / wave"),
 		row("Ctrl+f", "Search tracks, artists & mood waves"),
+		row("Ctrl+j", "Open artist card for selected track"),
+		row("1 / 2 / 3", "Artist card tabs (Popular / Albums / All)"),
+		row("Backspace", "Back from album to albums list"),
 		row("w / A", "Start wave on selected track / artist"),
 		row("W / Ctrl+w", "Open My Wave settings"),
 		row("l / a / Ctrl+x", "Like track / Add to playlist / Shuffle"),
@@ -1291,22 +1308,65 @@ func (m *Model) startWaveOnSelected() tea.Cmd {
 	return tea.Batch(cmd, m.playSelected())
 }
 
-func (m *Model) startArtistWaveOnSelected() tea.Cmd {
-	if m.client == nil || m.albumListActive() {
+func (m *Model) switchArtistTab(tab int) tea.Cmd {
+	pl := m.playlists.SelectedItem()
+	if pl == nil || pl.Kind != playlist.ARTIST {
 		return nil
 	}
-	selected := m.tracklist.SelectedItem()
-	var track *api.Track
-	if selected.Track != nil {
-		track = selected.Track
-	} else if !m.tracker.IsStoped() {
-		track = m.tracker.CurrentTrack()
+	pl.ArtistTab = tab
+	pl.SelectedAlbum = -1
+	pl.SelectedTrack = 0
+
+	var cmds []tea.Cmd
+	switch tab {
+	case 0:
+		pl.Tracks = pl.ArtistPopular
+	case 2:
+		if pl.ArtistAllLoaded {
+			pl.Tracks = pl.ArtistAllTracks
+		} else {
+			pl.Tracks = nil
+			if !m.isLoading {
+				m.isLoading = true
+				go func(p *playlist.Item) {
+					defer m.Send(LOADING_DONE)
+					m.fetchArtistAllTracks(p)
+				}(pl)
+				cmds = append(cmds, m.spinner.Tick)
+			}
+		}
 	}
-	if track == nil || track.Id == "" || len(track.Artists) == 0 {
+
+	m.displayPlaylist(pl)
+	m.indicateCurrentTrackPlaying(m.tracker.IsPlaying())
+	cmds = append(cmds, m.playlists.SetItem(m.playlists.Index(), pl), m.scheduleSixelDraw())
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) startArtistWaveOnSelected() tea.Cmd {
+	if m.client == nil {
 		return nil
 	}
 
-	artist := track.Artists[0]
+	var artist api.Artist
+	if selectedPl := m.playlists.SelectedItem(); selectedPl != nil && selectedPl.Kind == playlist.ARTIST && selectedPl.Artist != nil && selectedPl.Artist.Id > 0 {
+		artist = *selectedPl.Artist
+	} else {
+		if m.albumListActive() {
+			return nil
+		}
+		selected := m.tracklist.SelectedItem()
+		var track *api.Track
+		if selected.Track != nil {
+			track = selected.Track
+		} else if !m.tracker.IsStoped() {
+			track = m.tracker.CurrentTrack()
+		}
+		if track == nil || track.Id == "" || len(track.Artists) == 0 {
+			return nil
+		}
+		artist = track.Artists[0]
+	}
 	seed := fmt.Sprintf("artist:%d", artist.Id)
 	seeds := []string{seed}
 	if config.Current.Wave != nil {

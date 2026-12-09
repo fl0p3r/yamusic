@@ -65,7 +65,14 @@ func (d ItemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 		titleW := remWidth * 58 / 100
 		artistW := remWidth - titleW
 
-		title := truncatePad(item.Album.Title, titleW)
+		titleRaw := item.Album.Title
+		switch item.Album.MetaType {
+		case "single":
+			titleRaw += " [single]"
+		case "compilation":
+			titleRaw += " [comp]"
+		}
+		title := truncatePad(titleRaw, titleW)
 		artist := truncatePad(item.Artists, artistW)
 
 		line := leftMark + " " + numCell + "  " + style.TrackTitleStyle.Render(title) + "  " + style.TrackArtistStyle.Render(artist) + "  " + colMeta

@@ -568,8 +568,8 @@ func (client *YaMusicClient) DownloadTrack(dowInfo TrackDownloadInfo) (track io.
 	return
 }
 
-func (client *YaMusicClient) ArtistTracks(artistId uint64, page, pageSize int) (tracks ArtistTracks, err error) {
-	tracks, _, err = getRequest[ArtistTracks](client.token,
+func (client *YaMusicClient) ArtistTracks(artistId uint64, page, pageSize int) (tracks PagedTracks, err error) {
+	tracks, _, err = getRequest[PagedTracks](client.token,
 		fmt.Sprintf("/artists/%d/tracks", artistId),
 		url.Values{"page": {fmt.Sprint(page)}, "page-size": {fmt.Sprint(pageSize)}},
 	)

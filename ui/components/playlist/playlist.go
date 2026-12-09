@@ -32,6 +32,7 @@ const (
 	LIKES
 	LOCAL
 	ALBUMS
+	ARTIST
 	// Should be the last to detect downloaded user playlists
 	USER
 )

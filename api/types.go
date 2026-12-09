@@ -136,6 +136,11 @@ type PagedAlbums struct {
 	Albums []Album `json:"albums"`
 }
 
+type PagedTracks struct {
+	Pager  Pager   `json:"pager"`
+	Tracks []Track `json:"tracks"`
+}
+
 type Track struct {
 	Id              string `json:"id"`
 	RealId          string `json:"realId"`

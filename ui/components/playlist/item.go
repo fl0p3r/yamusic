@@ -21,6 +21,13 @@ type Item struct {
 
 	Albums        []api.Album
 	SelectedAlbum int
+
+	Artist          *api.Artist
+	ArtistTab       int // 0 = Popular, 1 = Albums, 2 = All tracks
+	ArtistPopular   []api.Track
+	ArtistAllTracks []api.Track
+	ArtistLoaded    bool
+	ArtistAllLoaded bool
 }
 
 func (i *Item) FilterValue() string {
@@ -28,6 +35,12 @@ func (i *Item) FilterValue() string {
 }
 
 func (i *Item) IsSame(other *Item) bool {
+	if i == nil || other == nil {
+		return false
+	}
+	if i.Kind == ARTIST && other.Kind == ARTIST && i.Artist != nil && other.Artist != nil {
+		return i.Artist.Id == other.Artist.Id
+	}
 	return i.Kind == other.Kind && i.Name == other.Name
 }
 

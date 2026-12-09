@@ -35,17 +35,27 @@ const (
 	REMOVE_FROM_PLAYLIST
 	BACK
 	TOGGLE_VIEW
+	ARTIST_TAB_POPULAR
+	ARTIST_TAB_ALBUMS
+	ARTIST_TAB_ALL
+	ARTIST_TAB_PREV
+	ARTIST_TAB_NEXT
 )
 
 type Model struct {
-	program       *tea.Program
-	list          list.Model
-	help          help.Model
-	helpMap       *helpKeyMap
-	width, height int
-	Hidden        bool
-	Title         string
-	Shufflable    bool
+	program          *tea.Program
+	list             list.Model
+	help             help.Model
+	helpMap          *helpKeyMap
+	width, height    int
+	Hidden           bool
+	Title            string
+	Shufflable       bool
+	ArtistCardActive bool
+	ArtistName       string
+	ArtistGenres     string
+	ArtistTab        int
+	ArtistAlbumTitle string
 }
 
 func New(p *tea.Program, likesMap *map[string]bool, cacheMap *map[string]bool) *Model {
@@ -117,7 +127,12 @@ func (m *Model) View() string {
 
 	m.list.SetShowTitle(false)
 	m.list.SetShowStatusBar(false)
-	header := m.renderCompactHeader(m.width)
+	var header string
+	if m.ArtistCardActive {
+		header = m.renderArtistHeader(m.width)
+	} else {
+		header = m.renderCompactHeader(m.width)
+	}
 	headerH := lipgloss.Height(header)
 
 	footer := ""
@@ -213,6 +228,70 @@ func (m *Model) renderCompactHeader(width int) string {
 		lipgloss.NewStyle().MaxWidth(width).Foreground(style.BorderColor).Render(line)
 }
 
+func (m *Model) renderArtistHeader(width int) string {
+	// Line 1: Artist name + genres + [A] Wave hint
+	nameStr := style.AccentTextStyle.Bold(true).Render(m.ArtistName)
+	genresStr := ""
+	if m.ArtistGenres != "" {
+		genresStr = style.TrackVersionStyle.Render("  ·  " + m.ArtistGenres)
+	}
+	waveHint := style.TrackVersionStyle.Render("[A] Wave")
+	leftTop := "  " + nameStr + genresStr
+	gap := width - lipgloss.Width(leftTop) - lipgloss.Width(waveHint) - 2
+	var topLine string
+	if gap > 1 {
+		topLine = leftTop + strings.Repeat(" ", gap) + waveHint
+	} else {
+		topLine = lipgloss.NewStyle().MaxWidth(width).Render(leftTop)
+	}
+
+	// Line 2: Tabs
+	tabLabels := []string{"[1] Popular", "[2] Albums", "[3] All tracks"}
+	var renderedTabs []string
+	for i, lbl := range tabLabels {
+		if i == m.ArtistTab {
+			renderedTabs = append(renderedTabs, style.AccentTextStyle.Bold(true).Underline(true).Render(lbl))
+		} else {
+			renderedTabs = append(renderedTabs, style.TrackVersionStyle.Render(lbl))
+		}
+	}
+	tabsLine := "  " + strings.Join(renderedTabs, "   ")
+	if m.ArtistTab == 1 && m.ArtistAlbumTitle != "" {
+		tabsLine += style.TrackVersionStyle.Render("  ›  ") +
+			style.TrackTitleStyle.Bold(true).Render(m.ArtistAlbumTitle) +
+			style.TrackVersionStyle.Render("  ([Backspace] Back)")
+	}
+	tabsLine = lipgloss.NewStyle().MaxWidth(width).Render(tabsLine)
+
+	// Line 3 & 4: Column headers (Albums list vs Tracks list)
+	if m.ArtistTab == 1 && m.ArtistAlbumTitle == "" {
+		remWidth := width - 16
+		if remWidth < 16 {
+			remWidth = 16
+		}
+		titleW := remWidth * 58 / 100
+		artistW := remWidth - titleW
+		padCol := func(s string, w int) string {
+			if w <= 0 {
+				return ""
+			}
+			if lipgloss.Width(s) > w {
+				return lipgloss.NewStyle().MaxWidth(w).Render(s)
+			}
+			return s + strings.Repeat(" ", w-lipgloss.Width(s))
+		}
+		cols := padCol("ALBUM", titleW) + "  " + padCol("ARTIST", artistW)
+		hdr := "  #   " + cols + "  YEAR "
+		line := " " + strings.Repeat("─", maxInt(1, width-2)) + " "
+		return topLine + "\n" + tabsLine + "\n" +
+			lipgloss.NewStyle().MaxWidth(width).Foreground(style.InactiveTextColor).Bold(true).Render(hdr) +
+			"\n" +
+			lipgloss.NewStyle().MaxWidth(width).Foreground(style.BorderColor).Render(line)
+	}
+
+	return topLine + "\n" + tabsLine + "\n" + m.renderCompactHeader(width)
+}
+
 func maxInt(a, b int) int {
 	if a > b {
 		return a
@@ -272,6 +351,16 @@ func (m *Model) Update(message tea.Msg) (*Model, tea.Cmd) {
 		case controls.TracksHide.Contains(keypress):
 			m.Hidden = !m.Hidden
 			cmds = append(cmds, model.Cmd(TOGGLE_VIEW))
+		case m.ArtistCardActive && keypress == "1":
+			cmds = append(cmds, model.Cmd(ARTIST_TAB_POPULAR))
+		case m.ArtistCardActive && keypress == "2":
+			cmds = append(cmds, model.Cmd(ARTIST_TAB_ALBUMS))
+		case m.ArtistCardActive && keypress == "3":
+			cmds = append(cmds, model.Cmd(ARTIST_TAB_ALL))
+		case m.ArtistCardActive && keypress == "[":
+			cmds = append(cmds, model.Cmd(ARTIST_TAB_PREV))
+		case m.ArtistCardActive && keypress == "]":
+			cmds = append(cmds, model.Cmd(ARTIST_TAB_NEXT))
 		}
 	}
 

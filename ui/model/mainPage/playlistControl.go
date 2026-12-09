@@ -148,7 +148,7 @@ func (m *Model) removeFromPlaylist(pl *playlist.Item, index int) tea.Cmd {
 	}
 
 	switch pl.Kind {
-	case playlist.NONE, playlist.MYWAVE, playlist.ALBUMS:
+	case playlist.NONE, playlist.MYWAVE, playlist.ALBUMS, playlist.ARTIST:
 		return nil
 	case playlist.LIKES:
 		selectedTrack := pl.Tracks[index]
@@ -257,6 +257,12 @@ func (m *Model) shufflePlaylist(pl *playlist.Item) tea.Cmd {
 
 func (m *Model) albumListActive() bool {
 	pl := m.playlists.SelectedItem()
+	if pl == nil {
+		return false
+	}
+	if pl.Kind == playlist.ARTIST {
+		return pl.ArtistTab == 1 && len(pl.Albums) > 0 && pl.SelectedAlbum < 0
+	}
 	return len(pl.Albums) > 0 && pl.SelectedAlbum < 0
 }
 
@@ -277,8 +283,21 @@ func (m *Model) playSelected() tea.Cmd {
 
 func (m *Model) openAlbum(index int) tea.Cmd {
 	pl := m.playlists.SelectedItem()
-	if index >= len(pl.Albums) {
+	if index < 0 || index >= len(pl.Albums) {
 		return nil
+	}
+
+	if len(pl.Albums[index].Volumes) == 0 && m.client != nil && pl.Albums[index].Id > 0 {
+		fullAlbum, err := m.client.Album(pl.Albums[index].Id, true)
+		if err != nil {
+			log.Print(log.LVL_ERROR, "failed to load album [%d] tracks: %s", pl.Albums[index].Id, err)
+			m.tracker.ShowError("album tracks")
+			return nil
+		}
+		pl.Albums[index].Volumes = fullAlbum.Volumes
+		if len(fullAlbum.Artists) > 0 {
+			pl.Albums[index].Artists = fullAlbum.Artists
+		}
 	}
 
 	var albumTracks []api.Track
@@ -308,8 +327,25 @@ func (m *Model) openAlbum(index int) tea.Cmd {
 }
 
 func (m *Model) displayPlaylist(pl *playlist.Item) {
+	if pl.Kind == playlist.ARTIST && pl.Artist != nil {
+		m.tracklist.ArtistCardActive = true
+		m.tracklist.ArtistName = pl.Artist.Name
+		m.tracklist.ArtistGenres = strings.Join(pl.Artist.Genres, ", ")
+		m.tracklist.ArtistTab = pl.ArtistTab
+		if pl.ArtistTab == 1 && pl.SelectedAlbum >= 0 && pl.SelectedAlbum < len(pl.Albums) {
+			m.tracklist.ArtistAlbumTitle = pl.Albums[pl.SelectedAlbum].Title
+		} else {
+			m.tracklist.ArtistAlbumTitle = ""
+		}
+	} else {
+		m.tracklist.ArtistCardActive = false
+		m.tracklist.ArtistAlbumTitle = ""
+	}
+
 	var itemlist []tracklist.Item
-	if len(pl.Albums) > 0 && pl.SelectedAlbum < 0 {
+	showAlbums := (pl.Kind == playlist.ARTIST && pl.ArtistTab == 1 && len(pl.Albums) > 0 && pl.SelectedAlbum < 0) ||
+		(pl.Kind != playlist.ARTIST && len(pl.Albums) > 0 && pl.SelectedAlbum < 0)
+	if showAlbums {
 		itemlist = make([]tracklist.Item, len(pl.Albums))
 		for i := range pl.Albums {
 			itemlist[i] = tracklist.NewAlbumItem(&pl.Albums[i])
@@ -328,6 +364,23 @@ func (m *Model) displayPlaylist(pl *playlist.Item) {
 	m.tracklist.Select(pl.SelectedTrack)
 
 	switch pl.Kind {
+	case playlist.ARTIST:
+		if pl.Artist != nil {
+			title := style.TrackTitleStyle.Render(pl.Artist.Name)
+			switch {
+			case pl.ArtistTab == 1 && pl.SelectedAlbum >= 0 && pl.SelectedAlbum < len(pl.Albums):
+				alb := style.TrackArtistStyle.Render(pl.Albums[pl.SelectedAlbum].Title)
+				m.tracklist.Title = title + " · " + alb
+			case pl.ArtistTab == 1:
+				m.tracklist.Title = title + " · Albums"
+			case pl.ArtistTab == 2:
+				m.tracklist.Title = title + " · All tracks"
+			default:
+				m.tracklist.Title = title + " · Popular"
+			}
+		} else {
+			m.tracklist.Title = pl.Name
+		}
 	case playlist.MYWAVE:
 		if pl.Name != "" && pl.Name != "my wave" {
 			m.tracklist.Title = pl.Name
@@ -383,7 +436,8 @@ func (m *Model) indicateCurrentTrackPlaying(playing bool) {
 		return
 	}
 
-	if len(currentPlaylist.Albums) > 0 && m.currentAlbumIndex != currentPlaylist.SelectedAlbum {
+	isAlbumTab := currentPlaylist.Kind != playlist.ARTIST || currentPlaylist.ArtistTab == 1
+	if isAlbumTab && len(currentPlaylist.Albums) > 0 && m.currentAlbumIndex != currentPlaylist.SelectedAlbum {
 		if currentPlaylist.SelectedAlbum < 0 {
 			albums := m.tracklist.Items()
 			if m.currentAlbumIndex > -1 && m.currentAlbumIndex < len(albums) {

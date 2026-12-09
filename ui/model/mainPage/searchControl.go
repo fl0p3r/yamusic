@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -80,15 +79,6 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		&playlist.Item{Name: "search results:", Kind: playlist.NONE, Active: false, Subitem: false},
 	)
 
-	if len(res.Tracks.Results) > 0 {
-		playlists = append(playlists, &playlist.Item{
-			Name:    "search \"" + res.Text + "\"",
-			Active:  true,
-			Subitem: true,
-			Tracks:  res.Tracks.Results,
-		})
-	}
-
 	var (
 		wg             sync.WaitGroup
 		waveBlocks     []menuBlock
@@ -110,14 +100,29 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 	}
 
 	if searchConfig.Artists && len(res.Artists.Results) > 0 {
-		artistBlocks = make([]menuBlock, len(res.Artists.Results))
-		for i := range res.Artists.Results {
-			artist := &res.Artists.Results[i]
-			if artist.Id == 0 || !strings.Contains(strings.ToLower(artist.Name), strings.ToLower(res.Text)) {
+		limit := min(len(res.Artists.Results), 3)
+		artistBlocks = make([]menuBlock, limit)
+		for i := 0; i < limit; i++ {
+			artist := res.Artists.Results[i]
+			if artist.Id == 0 {
 				continue
 			}
-			wg.Add(1)
-			go m.loadSearchArtist(&wg, artist, searchConfig.Popular, &artistBlocks[i])
+			card := &playlist.Item{
+				Name:          "artist: " + artist.Name,
+				Kind:          playlist.ARTIST,
+				Active:        true,
+				Subitem:       true,
+				Artist:        &artist,
+				SelectedAlbum: -1,
+			}
+			artistBlocks[i].items = []*playlist.Item{card}
+			if i == 0 {
+				wg.Add(1)
+				go func(c *playlist.Item) {
+					defer wg.Done()
+					m.fetchArtistCardData(c)
+				}(card)
+			}
 		}
 	}
 
@@ -125,7 +130,7 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		albumBlocks = make([]menuBlock, len(res.Albums.Results))
 		for i := range res.Albums.Results {
 			album := &res.Albums.Results[i]
-			if album.Id == 0 || !strings.Contains(strings.ToLower(album.Title), strings.ToLower(res.Text)) {
+			if album.Id == 0 {
 				continue
 			}
 			wg.Add(1)
@@ -137,7 +142,7 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 		playlistBlocks = make([]menuBlock, len(res.Playlists.Results))
 		for i := range res.Playlists.Results {
 			pl := &res.Playlists.Results[i]
-			if pl.Kind == 0 || pl.Owner.Uid == 0 || !strings.Contains(strings.ToLower(pl.Title), strings.ToLower(res.Text)) {
+			if pl.Kind == 0 || pl.Owner.Uid == 0 {
 				continue
 			}
 			wg.Add(1)
@@ -146,17 +151,25 @@ func (m *Model) displaySearchResults(res api.SearchResult, waves []api.WaveSearc
 	}
 
 	wg.Wait()
-	for i := range waveBlocks {
-		if waveBlocks[i].err != nil || len(waveBlocks[i].items) == 0 {
-			continue
-		}
-		playlists = append(playlists, waveBlocks[i].items...)
-	}
 	for i := range artistBlocks {
 		if artistBlocks[i].err != nil || len(artistBlocks[i].items) == 0 {
 			continue
 		}
 		playlists = append(playlists, artistBlocks[i].items...)
+	}
+	if len(res.Tracks.Results) > 0 {
+		playlists = append(playlists, &playlist.Item{
+			Name:    "search \"" + res.Text + "\"",
+			Active:  true,
+			Subitem: true,
+			Tracks:  res.Tracks.Results,
+		})
+	}
+	for i := range waveBlocks {
+		if waveBlocks[i].err != nil || len(waveBlocks[i].items) == 0 {
+			continue
+		}
+		playlists = append(playlists, waveBlocks[i].items...)
 	}
 	for i := range albumBlocks {
 		if albumBlocks[i].err != nil || len(albumBlocks[i].items) == 0 {
@@ -211,69 +224,123 @@ func (m *Model) loadSearchWave(wg *sync.WaitGroup, wave api.WaveSearchItem, bloc
 	block.items = append(block.items, item)
 }
 
-func (m *Model) loadSearchArtist(wg *sync.WaitGroup, artist *api.Artist, withPopular bool, block *menuBlock) {
-	defer wg.Done()
-
-	if m.client == nil {
+func (m *Model) fetchArtistCardData(pl *playlist.Item) {
+	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Id == 0 {
 		return
 	}
 
-	if withPopular {
-		artistTracks, err := m.client.ArtistPopularTracks(artist.Id)
+	var wg sync.WaitGroup
+	var popular []api.Track
+	var albums []api.Album
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		artistTracks, err := m.client.ArtistPopularTracks(pl.Artist.Id)
 		if err != nil {
-			sval, _ := m.searchDialog.SuggestionValue()
-			log.Print(log.LVL_ERROR, "failed to obtain search [%s] artist [%s] tracks: %s", sval, artist.Name, err)
-			block.err = errors.New("search artist tracks")
+			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] popular tracks: %s", pl.Artist.Name, err)
 			return
 		}
-
+		if len(artistTracks.Tracks) == 0 {
+			return
+		}
 		tracks, err := m.client.Tracks(artistTracks.Tracks)
 		if err != nil {
-			sval, _ := m.searchDialog.SuggestionValue()
-			log.Print(log.LVL_ERROR, "failed to obtain search [%s] artist [%s] tracks full info: %s", sval, artist.Name, err)
-			block.err = errors.New("search artist tracks info")
+			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] popular tracks full info: %s", pl.Artist.Name, err)
 			return
 		}
+		popular = tracks
+	}()
 
-		block.items = append(block.items, &playlist.Item{
-			Name:    artist.Name + " popular",
-			Active:  true,
-			Subitem: true,
-			Tracks:  tracks,
+	go func() {
+		defer wg.Done()
+		artistAlbums, err := m.client.ArtistAlbums(pl.Artist.Id)
+		if err != nil {
+			log.Print(log.LVL_ERROR, "failed to obtain artist [%s] albums: %s", pl.Artist.Name, err)
+			return
+		}
+		slices.SortFunc(artistAlbums, func(a, b api.Album) int {
+			return b.Year - a.Year
 		})
+		albums = artistAlbums
+	}()
+
+	wg.Wait()
+
+	pl.ArtistPopular = popular
+	pl.Albums = albums
+	pl.ArtistLoaded = true
+	if pl.ArtistTab == 0 {
+		pl.Tracks = popular
+	}
+}
+
+func (m *Model) fetchArtistAllTracks(pl *playlist.Item) {
+	if m.client == nil || pl == nil || pl.Artist == nil || pl.Artist.Id == 0 {
+		return
+	}
+	res, err := m.client.ArtistTracks(pl.Artist.Id, 0, 50)
+	if err != nil {
+		log.Print(log.LVL_ERROR, "failed to obtain artist [%s] all tracks: %s", pl.Artist.Name, err)
+		return
+	}
+	pl.ArtistAllTracks = res.Tracks
+	pl.ArtistAllLoaded = true
+	if pl.ArtistTab == 2 {
+		pl.Tracks = res.Tracks
+	}
+}
+
+func (m *Model) openArtistCards(artists []api.Artist) {
+	defer m.Send(LOADING_DONE)
+
+	playlists := m.playlists.Items()
+	searchResIndex := len(playlists) + 2
+	for i, pl := range playlists {
+		if !pl.Active && !pl.Subitem && pl.Name == "search results:" {
+			searchResIndex = i + 1
+			if m.currentPlaylistIndex > searchResIndex {
+				m.currentPlaylistIndex = -1
+				m.currentAlbumIndex = -1
+			}
+			playlists = playlists[:i-1]
+			break
+		}
 	}
 
-	artistAlbums, err := m.client.ArtistAlbums(artist.Id)
-	if err != nil {
-		sval, _ := m.searchDialog.SuggestionValue()
-		log.Print(log.LVL_ERROR, "failed to obtain search [%s] artist [%s] albums: %s", sval, artist.Name, err)
-		block.err = errors.New("search artist albums")
+	playlists = append(playlists,
+		&playlist.Item{Name: "", Kind: playlist.NONE, Active: false, Subitem: false},
+		&playlist.Item{Name: "search results:", Kind: playlist.NONE, Active: false, Subitem: false},
+	)
+
+	var firstCard *playlist.Item
+	for i := range artists {
+		if artists[i].Id == 0 {
+			continue
+		}
+		artistCopy := artists[i]
+		card := &playlist.Item{
+			Name:          "artist: " + artistCopy.Name,
+			Kind:          playlist.ARTIST,
+			Active:        true,
+			Subitem:       true,
+			Artist:        &artistCopy,
+			SelectedAlbum: -1,
+		}
+		if firstCard == nil {
+			firstCard = card
+		}
+		playlists = append(playlists, card)
+	}
+
+	if firstCard == nil {
 		return
 	}
 
-	albums := make([]api.Album, 0, len(artistAlbums))
-	for i := range artistAlbums {
-		album, err := m.client.Album(artistAlbums[i].Id, true)
-		if err != nil {
-			log.Print(log.LVL_ERROR, "failed to obtain album [%d] info: %s", album.Id, err)
-			continue
-		}
-		albums = append(albums, album)
-	}
-
-	if len(albums) > 0 {
-		slices.SortFunc(albums, func(a, b api.Album) int {
-			return b.Year - a.Year
-		})
-		block.items = append(block.items, &playlist.Item{
-			Name:          artist.Name + " albums",
-			Kind:          playlist.ALBUMS,
-			Active:        true,
-			Subitem:       true,
-			Albums:        albums,
-			SelectedAlbum: -1,
-		})
-	}
+	m.fetchArtistCardData(firstCard)
+	m.playlists.SetItems(playlists)
+	m.playlists.Select(searchResIndex)
+	m.Send(playlist.CURSOR_DOWN)
 }
 
 func (m *Model) loadSearchAlbums(wg *sync.WaitGroup, album *api.Album, block *menuBlock) {
