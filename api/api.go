@@ -100,8 +100,11 @@ func proccessRequest[RetT any](req *http.Request) (result RetT, invInfo InvocInf
 
 		dec := json.NewDecoder(resp.Body)
 		if derr := dec.Decode(&respBody); derr != nil {
-			err = fmt.Errorf("decode response: %w", derr)
-			return
+			var typeErr *json.UnmarshalTypeError
+			if !errors.As(derr, &typeErr) {
+				err = fmt.Errorf("decode response: %w", derr)
+				return
+			}
 		}
 
 		invInfo = respBody.InvocationInfo

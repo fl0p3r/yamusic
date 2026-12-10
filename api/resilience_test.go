@@ -90,3 +90,24 @@ func TestProcessRequestReturnsDecodeErrorOnTruncatedJSON(t *testing.T) {
 		t.Fatal("expected decode error for truncated JSON")
 	}
 }
+
+func TestProcessRequestToleratesUnmarshalTypeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"result": {"id": 12345, "title": "Track Title", "labels": [{"id": 999, "name": "Label"}]}}`)
+	}))
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, _, err := proccessRequest[Album](req)
+	if err != nil {
+		t.Fatalf("expected nil error on field type mismatch, got %v", err)
+	}
+	if res.Title != "Track Title" {
+		t.Fatalf("expected Title 'Track Title', got %q", res.Title)
+	}
+}
