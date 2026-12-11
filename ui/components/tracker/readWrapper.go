@@ -78,7 +78,7 @@ func (w *readWrapper) Read(dest []byte) (n int, err error) {
 		go w.program.Send(BUFFERING_COMPLETE)
 	}
 
-	if w.trackBuffer.IsDone() && !w.trackDone {
+	if (w.trackBuffer.IsDone() || (err == io.EOF && w.trackBuffer.Error() == nil)) && !w.trackDone {
 		w.trackDone = true
 		w.decoder.Seek(0, io.SeekStart)
 		w.trackBuffer.Close()

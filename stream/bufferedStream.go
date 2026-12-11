@@ -9,15 +9,18 @@ import (
 )
 
 const (
-	_BUFFERING_AMOUNT = 32 * 1024
-	_BUFFERING_PERIOD = 100 * time.Millisecond
+	_BUFFERING_AMOUNT   = 32 * 1024
+	_MAX_STREAM_RETRIES = 4
 )
 
 var errOutOfSize = errors.New("position is out of data size")
 
+// ReconnectFunc opens a new stream starting at the given byte offset.
+type ReconnectFunc func(offset int64) (io.ReadCloser, error)
+
 type BufferedStream struct {
 	source         io.ReadCloser
-	bufferTimer    *time.Ticker
+	reconnect      ReconnectFunc
 	closedCh       chan struct{}
 	closedChClosed bool
 	closed         bool
@@ -32,12 +35,16 @@ type BufferedStream struct {
 }
 
 func NewBufferedStream(source io.ReadCloser, totalSize int64) *BufferedStream {
+	return NewResumableBufferedStream(source, totalSize, nil)
+}
+
+func NewResumableBufferedStream(source io.ReadCloser, totalSize int64, reconnect ReconnectFunc) *BufferedStream {
 	closedCh := make(chan struct{})
 	rs := &BufferedStream{
-		source:      source,
-		totalSize:   totalSize,
-		bufferTimer: time.NewTicker(_BUFFERING_PERIOD),
-		closedCh:    closedCh,
+		source:    source,
+		reconnect: reconnect,
+		totalSize: totalSize,
+		closedCh:  closedCh,
 	}
 
 	go rs.bufferFrames(_BUFFERING_AMOUNT, closedCh)
@@ -123,10 +130,26 @@ func (h *BufferedStream) Read(dest []byte) (n int, err error) {
 	}
 	need := int((h.readIndex - int64(len(h.readBuffer))) + int64(len(dest)))
 	src := h.source
+	offset := int64(len(h.readBuffer))
+	reconnect := h.reconnect
 	h.mux.Unlock()
 
 	tmp := make([]byte, need)
 	rn, rerr := src.Read(tmp)
+	if rerr != nil && rerr != io.EOF && rerr != http.ErrBodyReadAfterClose && reconnect != nil && rn == 0 {
+		if newSrc, recErr := reconnect(offset); recErr == nil && newSrc != nil {
+			_ = src.Close()
+			h.mux.Lock()
+			if !h.closed {
+				h.source = newSrc
+				h.lastError = nil
+			} else {
+				_ = newSrc.Close()
+			}
+			h.mux.Unlock()
+			rn, rerr = newSrc.Read(tmp)
+		}
+	}
 
 	h.mux.Lock()
 	defer h.mux.Unlock()
@@ -303,9 +326,6 @@ func (h *BufferedStream) Error() error {
 
 func (h *BufferedStream) stopBufferingLocked() {
 	h.buffered = true
-	if h.bufferTimer != nil {
-		h.bufferTimer.Stop()
-	}
 	if !h.closedChClosed && h.closedCh != nil {
 		close(h.closedCh)
 		h.closedChClosed = true
@@ -314,6 +334,7 @@ func (h *BufferedStream) stopBufferingLocked() {
 
 func (h *BufferedStream) bufferFrames(size int64, closedCh <-chan struct{}) {
 	buf := make([]byte, size)
+	retries := 0
 
 	for {
 		h.sourceMux.Lock()
@@ -326,6 +347,7 @@ func (h *BufferedStream) bufferFrames(size int64, closedCh <-chan struct{}) {
 			return
 		}
 		src := h.source
+		reconnect := h.reconnect
 		h.mux.Unlock()
 
 		n, err := src.Read(buf)
@@ -338,6 +360,7 @@ func (h *BufferedStream) bufferFrames(size int64, closedCh <-chan struct{}) {
 		}
 		if n > 0 {
 			h.readBuffer = append(h.readBuffer, buf[:n]...)
+			retries = 0
 		}
 		if err == io.EOF || (h.totalSize > 0 && int64(len(h.readBuffer)) >= h.totalSize) {
 			h.stopBufferingLocked()
@@ -346,6 +369,42 @@ func (h *BufferedStream) bufferFrames(size int64, closedCh <-chan struct{}) {
 			return
 		}
 		if err != nil {
+			offset := int64(len(h.readBuffer))
+			if reconnect != nil && retries < _MAX_STREAM_RETRIES {
+				retries++
+				backoff := time.Duration(retries) * 500 * time.Millisecond
+				h.mux.Unlock()
+
+				_ = src.Close()
+				select {
+				case <-time.After(backoff):
+				case <-closedCh:
+					h.sourceMux.Unlock()
+					return
+				}
+
+				newSrc, recErr := reconnect(offset)
+				h.mux.Lock()
+				if h.closed {
+					if newSrc != nil {
+						_ = newSrc.Close()
+					}
+					h.mux.Unlock()
+					h.sourceMux.Unlock()
+					return
+				}
+				if recErr == nil && newSrc != nil {
+					h.source = newSrc
+					h.lastError = nil
+					h.mux.Unlock()
+					h.sourceMux.Unlock()
+					continue
+				}
+				if recErr != nil {
+					err = recErr
+				}
+			}
+
 			h.lastError = err
 			h.stopBufferingLocked()
 			h.mux.Unlock()
@@ -354,12 +413,5 @@ func (h *BufferedStream) bufferFrames(size int64, closedCh <-chan struct{}) {
 		}
 		h.mux.Unlock()
 		h.sourceMux.Unlock()
-
-		select {
-		case <-h.bufferTimer.C:
-			continue
-		case <-closedCh:
-			return
-		}
 	}
 }

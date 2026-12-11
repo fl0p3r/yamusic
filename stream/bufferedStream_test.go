@@ -111,3 +111,40 @@ func TestBufferedStreamReadSeekAndWriteTo(t *testing.T) {
 		t.Fatalf("expected '2345', got %q", string(buf[:n]))
 	}
 }
+
+func TestResumableBufferedStreamReconnectsOnReset(t *testing.T) {
+	first := &errorAfterNReader{
+		data: []byte("hello "),
+		err:  errors.New("read: connection reset by peer"),
+	}
+	var gotOffset int64
+	bs := NewResumableBufferedStream(first, 11, func(offset int64) (io.ReadCloser, error) {
+		gotOffset = offset
+		return io.NopCloser(bytes.NewReader([]byte("world"))), nil
+	})
+	defer bs.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if bs.IsBuffered() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !bs.IsBuffered() {
+		t.Fatal("expected stream to finish buffering after reconnect")
+	}
+	if gotOffset != 6 {
+		t.Fatalf("expected reconnect at offset 6, got %d", gotOffset)
+	}
+	if bs.Error() != nil {
+		t.Fatalf("expected nil error after successful reconnect, got %v", bs.Error())
+	}
+	var out bytes.Buffer
+	if _, err := bs.WriteTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "hello world" {
+		t.Fatalf("expected 'hello world', got %q", out.String())
+	}
+}

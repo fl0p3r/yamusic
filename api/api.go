@@ -87,7 +87,18 @@ func proccessRequest[RetT any](req *http.Request) (result RetT, invInfo InvocInf
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return
+		httpClient.CloseIdleConnections()
+		if req.Method == http.MethodGet || req.GetBody != nil {
+			if req.GetBody != nil {
+				if bodyCopy, berr := req.GetBody(); berr == nil {
+					req.Body = bodyCopy
+				}
+			}
+			resp, err = httpClient.Do(req)
+		}
+		if err != nil {
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -200,6 +211,10 @@ func postRequestJson[RetT any](token, reqPath string, params url.Values, body an
 }
 
 func downloadRequest(token, reqUrl, mimeType string) (body io.ReadCloser, contentLen int64, err error) {
+	return downloadRequestRange(token, reqUrl, mimeType, 0)
+}
+
+func downloadRequestRange(token, reqUrl, mimeType string, offset int64) (body io.ReadCloser, contentLen int64, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqUrl, nil)
 	if err != nil {
@@ -209,16 +224,33 @@ func downloadRequest(token, reqUrl, mimeType string) (body io.ReadCloser, conten
 
 	req.Header.Set("accept", mimeType)
 	req.Header.Set("Authorization", "OAuth "+token)
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		cancel()
-		return
+		httpClient.CloseIdleConnections()
+		resp, err = httpClient.Do(req)
+		if err != nil {
+			cancel()
+			return
+		}
 	}
 
-	if resp.StatusCode == 200 {
-		body = NewTimeLimitedReader(resp.Body, ctx, cancel, _TRACK_READ_TIMEOUT)
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
+		reader := NewTimeLimitedReader(resp.Body, ctx, cancel, _TRACK_READ_TIMEOUT)
+		if offset > 0 && resp.StatusCode == http.StatusOK {
+			if _, derr := io.CopyN(io.Discard, reader, offset); derr != nil {
+				reader.Close()
+				return nil, 0, derr
+			}
+		}
+		body = reader
 		contentLen = resp.ContentLength
+		if resp.StatusCode == http.StatusPartialContent && resp.ContentLength > 0 {
+			contentLen = resp.ContentLength + offset
+		}
 	} else {
 		err = fmt.Errorf("error code %d", resp.StatusCode)
 		resp.Body.Close()
@@ -280,7 +312,18 @@ func Token(username, password string) (token string, err error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return
+		httpClient.CloseIdleConnections()
+		if req.Method == http.MethodGet || req.GetBody != nil {
+			if req.GetBody != nil {
+				if bodyCopy, berr := req.GetBody(); berr == nil {
+					req.Body = bodyCopy
+				}
+			}
+			resp, err = httpClient.Do(req)
+		}
+		if err != nil {
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -662,6 +705,10 @@ func (client *YaMusicClient) TrackDownloadInfo(trackId string) (dowInfos []Track
 }
 
 func (client *YaMusicClient) DownloadTrack(dowInfo TrackDownloadInfo) (track io.ReadCloser, fileSize int64, err error) {
+	return client.DownloadTrackFromOffset(dowInfo, 0)
+}
+
+func (client *YaMusicClient) DownloadTrackFromOffset(dowInfo TrackDownloadInfo, offset int64) (track io.ReadCloser, fileSize int64, err error) {
 	if client == nil {
 		return nil, 0, errNilClient
 	}
@@ -690,9 +737,32 @@ func (client *YaMusicClient) DownloadTrack(dowInfo TrackDownloadInfo) (track io.
 	}
 
 	trackUrl := createTrackUrl(info, dowInfo.Codec)
-	trackReader, fileSize, err := downloadRequest(client.token, trackUrl, mimeType)
+	trackReader, fileSize, err := downloadRequestRange(client.token, trackUrl, mimeType, offset)
 	track = trackReader
 	return
+}
+
+// OpenTrackStream fetches fresh download metadata for trackId and opens a stream starting at byte offset.
+func (client *YaMusicClient) OpenTrackStream(trackId string, offset int64) (io.ReadCloser, int64, error) {
+	if client == nil {
+		return nil, 0, errNilClient
+	}
+	trackInfos, err := client.TrackDownloadInfo(trackId)
+	if err != nil {
+		return nil, 0, err
+	}
+	var bestBitrate int
+	var bestTrackInfo TrackDownloadInfo
+	for _, ti := range trackInfos {
+		if ti.BbitrateInKbps > bestBitrate {
+			bestBitrate = ti.BbitrateInKbps
+			bestTrackInfo = ti
+		}
+	}
+	if bestTrackInfo.DownloadInfoUrl == "" {
+		return nil, 0, errors.New("no download info")
+	}
+	return client.DownloadTrackFromOffset(bestTrackInfo, offset)
 }
 
 func (client *YaMusicClient) ArtistTracks(artistId uint64, page, pageSize int) (tracks PagedTracks, err error) {

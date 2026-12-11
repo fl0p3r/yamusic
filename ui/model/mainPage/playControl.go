@@ -255,6 +255,7 @@ func (m *Model) playTrack(track *api.Track) tea.Cmd {
 			trackSize      int64
 			trackFromCache bool
 			usedUncensored bool
+			uncensoredURL  string
 			downloadErr    error
 		)
 
@@ -315,6 +316,7 @@ func (m *Model) playTrack(track *api.Track) tea.Cmd {
 						trackReader = trU
 						trackSize = tsU
 						usedUncensored = true
+						uncensoredURL = uURL
 						return
 					}
 					log.Print(log.LVL_WARNIGN, "uncensored download failed for [%s], falling back to official stream: %s", trackCopy.Id, uerr)
@@ -381,7 +383,21 @@ func (m *Model) playTrack(track *api.Track) tea.Cmd {
 			}
 		}
 
-		trackBuffer := stream.NewBufferedStream(trackReader, trackSize)
+		var reconnect stream.ReconnectFunc
+		if usedUncensored && uncensoredURL != "" {
+			uURL := uncensoredURL
+			reconnect = func(offset int64) (io.ReadCloser, error) {
+				r, _, rerr := api.DownloadUncensoredTrackFromOffset(uURL, offset)
+				return r, rerr
+			}
+		} else if !trackFromCache && client != nil {
+			reconnect = func(offset int64) (io.ReadCloser, error) {
+				r, _, rerr := client.OpenTrackStream(trackCopy.Id, offset)
+				return r, rerr
+			}
+		}
+
+		trackBuffer := stream.NewResumableBufferedStream(trackReader, trackSize, reconnect)
 		if metadataPath != "" {
 			metadataFile, err := os.OpenFile(metadataPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
 			if err == nil {

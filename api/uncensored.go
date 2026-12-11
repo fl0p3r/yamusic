@@ -209,6 +209,11 @@ func UncensoredCatalogSize() int {
 
 // DownloadUncensoredTrack downloads an MP3 stream from the uncensored catalog URL.
 func DownloadUncensoredTrack(rawURL string) (io.ReadCloser, int64, error) {
+	return DownloadUncensoredTrackFromOffset(rawURL, 0)
+}
+
+// DownloadUncensoredTrackFromOffset downloads an MP3 stream from the uncensored catalog URL starting at byte offset.
+func DownloadUncensoredTrackFromOffset(rawURL string, offset int64) (io.ReadCloser, int64, error) {
 	if !strings.HasPrefix(rawURL, "https://raw.githubusercontent.com/") {
 		return nil, 0, errors.New("disallowed uncensored track url")
 	}
@@ -218,12 +223,19 @@ func DownloadUncensoredTrack(rawURL string) (io.ReadCloser, int64, error) {
 		cancel()
 		return nil, 0, err
 	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
 	resp, err := uncensoredStream.Do(req)
 	if err != nil {
-		cancel()
-		return nil, 0, err
+		uncensoredStream.CloseIdleConnections()
+		resp, err = uncensoredStream.Do(req)
+		if err != nil {
+			cancel()
+			return nil, 0, err
+		}
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		resp.Body.Close()
 		cancel()
 		return nil, 0, fmt.Errorf("uncensored track HTTP %d", resp.StatusCode)
@@ -233,5 +245,16 @@ func DownloadUncensoredTrack(rawURL string) (io.ReadCloser, int64, error) {
 		cancel()
 		return nil, 0, errors.New("unknown content length")
 	}
-	return NewTimeLimitedReader(resp.Body, ctx, cancel, _TRACK_READ_TIMEOUT), resp.ContentLength, nil
+	reader := NewTimeLimitedReader(resp.Body, ctx, cancel, _TRACK_READ_TIMEOUT)
+	if offset > 0 && resp.StatusCode == http.StatusOK {
+		if _, derr := io.CopyN(io.Discard, reader, offset); derr != nil {
+			reader.Close()
+			return nil, 0, derr
+		}
+	}
+	totalLen := resp.ContentLength
+	if resp.StatusCode == http.StatusPartialContent {
+		totalLen += offset
+	}
+	return reader, totalLen, nil
 }
