@@ -750,7 +750,7 @@ func (m *Model) coverPosition() (int, int) {
 
 	// bento layout
 	_, sideW, _, libH, nowPlayingH := m.bentoLayoutDims(4, 1)
-	if sideW == 0 || nowPlayingH-2 < 6 {
+	if sideW == 0 || nowPlayingH-2 < 5 {
 		return 0, 0
 	}
 
@@ -848,13 +848,16 @@ func (m *Model) renderNowPlayingBento(innerW, innerH int) string {
 	}
 
 	var parts []string
-	if innerH >= 6 {
+	if innerH >= 5 {
 		maxCoverRows := innerH - 4
+		if innerH <= 6 {
+			maxCoverRows = innerH - 2
+		}
 		if maxCoverRows > 13 {
 			maxCoverRows = 13
 		}
-		if maxCoverRows < 4 {
-			maxCoverRows = 4
+		if maxCoverRows < 3 {
+			maxCoverRows = 3
 		}
 
 		var coverBlock string
@@ -920,7 +923,11 @@ func (m *Model) renderNowPlayingBento(innerW, innerH int) string {
 			}
 			subLine := "  " + style.TrackArtistStyle.Render(sub)
 
-			parts = append(parts, "", titleLine, subLine)
+			if innerH >= 7 {
+				parts = append(parts, "", titleLine, subLine)
+			} else {
+				parts = append(parts, titleLine, subLine)
+			}
 		}
 	}
 

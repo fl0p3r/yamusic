@@ -261,7 +261,7 @@ func (c *coverRenderData) ANSIBlocks(width int) []string {
 }
 
 func (c *coverRenderData) EnsureSixel(maxCols, maxRows int) bool {
-	if c == nil || c.img == nil || maxCols < 8 || maxRows < 4 {
+	if c == nil || c.img == nil || maxCols < 8 || maxRows < 3 {
 		return false
 	}
 
@@ -278,8 +278,8 @@ func (c *coverRenderData) EnsureSixel(maxCols, maxRows int) bool {
 	pxW := usableCols * cw
 	pxH := maxRows * ch
 	sidePx := minInt(pxW, pxH)
-	if sidePx < 64 {
-		sidePx = 64
+	if sidePx < 48 {
+		sidePx = 48
 	}
 
 	cols := sidePx / cw
