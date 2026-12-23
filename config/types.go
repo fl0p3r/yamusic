@@ -230,7 +230,7 @@ var defaultConfig = Config{
 		VolumeIndicatorWidth:    16,
 		VolumeIndicatorAutohide: 58,
 		SidePanelWidth:          32,
-		SidePanelAutohide:       96,
+		SidePanelAutohide:       56,
 		SearchModalWidth:        56,
 		Icons: &Icons{
 			Play:       "▶",

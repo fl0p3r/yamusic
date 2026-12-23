@@ -557,6 +557,84 @@ func (m *Model) toggleLayout() tea.Cmd {
 	return tea.ClearScreen
 }
 
+func (m *Model) bentoLayoutDims(playerH, hintH int) (bodyH, sideW, rightW, libH, nowPlayingH int) {
+	bodyH = m.height - playerH - hintH
+	if bodyH < 10 {
+		bodyH = 10
+	}
+	if m.width >= 56 && !m.playlists.Hidden {
+		switch {
+		case m.width >= 115:
+			sideW = 32
+		case m.width >= 76:
+			sideW = 28
+		default:
+			sideW = 22
+		}
+		rightW = m.width - sideW
+
+		nowPlayingH = bodyH * 46 / 100
+		minNow := 11
+		if bodyH < 18 {
+			minNow = 7
+		}
+		if nowPlayingH < minNow {
+			nowPlayingH = minNow
+		}
+		if nowPlayingH > 22 {
+			nowPlayingH = 22
+		}
+		libH = bodyH - nowPlayingH
+		minLib := 6
+		if bodyH < 13 {
+			minLib = bodyH / 2
+		}
+		if libH < minLib {
+			libH = minLib
+			nowPlayingH = bodyH - libH
+		}
+	} else {
+		rightW = m.width
+	}
+	return
+}
+
+func (m *Model) tripleLayoutDims(playerH int) (bodyH, libW, midW, rightW int) {
+	bodyH = m.height - playerH
+	if bodyH < 10 {
+		bodyH = 10
+	}
+
+	if m.width >= 56 && !m.playlists.Hidden {
+		switch {
+		case m.width >= 120:
+			libW = 25
+		case m.width >= 76:
+			libW = 22
+		default:
+			libW = 18
+		}
+	}
+
+	if m.width >= 84 {
+		switch {
+		case m.width >= 135:
+			rightW = 32
+		case m.width >= 105:
+			rightW = 28
+		default:
+			rightW = 22
+		}
+	}
+
+	midW = m.width - libW - rightW
+	if midW < 26 {
+		rightW = 0
+		midW = m.width - libW
+	}
+	return
+}
+
 func (m *Model) viewBento() string {
 	playerView := m.tracker.ViewBentoPlayer(m.width)
 	playerH := lipgloss.Height(playerView)
@@ -567,10 +645,7 @@ func (m *Model) viewBento() string {
 		Render("  [Space] Play/Pause   [Ctrl+↑/↓] Library   [l] Like   [t] Lyrics   [Ctrl+F] Search   [w/W] Wave   [F2] Style   [?] Help")
 	hintH := 1
 
-	bodyH := m.height - playerH - hintH
-	if bodyH < 10 {
-		bodyH = 10
-	}
+	bodyH, sideW, rightW, libH, nowPlayingH := m.bentoLayoutDims(playerH, hintH)
 
 	trackTitle := m.tracklist.Title
 	if trackTitle == "" {
@@ -583,8 +658,11 @@ func (m *Model) viewBento() string {
 	}
 
 	renderRightCol := func(rw int) string {
-		if m.tracker.ShowLyrics() && bodyH >= 16 {
+		if m.tracker.ShowLyrics() && bodyH >= 10 {
 			lyricsH := 7
+			if bodyH < 16 {
+				lyricsH = 5
+			}
 			tlH := bodyH - lyricsH
 			m.tracklist.SetSize(rw-2, tlH-2)
 			tlBox := style.RenderTitledBox(trackTitle, rightBadge, rw, tlH, m.focusPanel == 0, m.tracklist.View())
@@ -597,26 +675,7 @@ func (m *Model) viewBento() string {
 	}
 
 	var mainRow string
-	if m.width >= 76 && !m.playlists.Hidden {
-		sideW := 28
-		if m.width >= 115 {
-			sideW = 32
-		}
-		rightW := m.width - sideW
-
-		nowPlayingH := bodyH * 46 / 100
-		if nowPlayingH < 11 {
-			nowPlayingH = 11
-		}
-		if nowPlayingH > 22 {
-			nowPlayingH = 22
-		}
-		libH := bodyH - nowPlayingH
-		if libH < 6 {
-			libH = 6
-			nowPlayingH = bodyH - libH
-		}
-
+	if sideW > 0 {
 		libContent := m.renderLibraryContent(sideW-2, libH-2)
 		libBox := style.RenderTitledBox("YAMUSIC", "", sideW, libH, m.focusPanel == 1, libContent)
 
@@ -638,36 +697,11 @@ func (m *Model) viewTriple() string {
 	playerView := m.tracker.ViewTriplePlayer(m.width)
 	playerH := lipgloss.Height(playerView)
 
-	bodyH := m.height - playerH
-	if bodyH < 10 {
-		bodyH = 10
-	}
+	bodyH, libW, midW, rightW := m.tripleLayoutDims(playerH)
 
 	trackTitle := m.tracklist.Title
 	if trackTitle == "" {
 		trackTitle = "Tracks"
-	}
-
-	libW := 0
-	if m.width >= 76 && !m.playlists.Hidden {
-		libW = 22
-		if m.width >= 120 {
-			libW = 25
-		}
-	}
-
-	rightW := 0
-	if m.width >= 105 {
-		rightW = 28
-		if m.width >= 135 {
-			rightW = 32
-		}
-	}
-
-	midW := m.width - libW - rightW
-	if midW < 30 {
-		rightW = 0
-		midW = m.width - libW
 	}
 
 	var cols []string
@@ -705,29 +739,8 @@ func (m *Model) coverPosition() (int, int) {
 		if m.rightTab != 0 {
 			return 0, 0
 		}
-		bodyH := m.height - 3
-		if bodyH < 10 {
-			bodyH = 10
-		}
-		libW := 0
-		if m.width >= 76 && !m.playlists.Hidden {
-			libW = 22
-			if m.width >= 120 {
-				libW = 25
-			}
-		}
-		rightW := 0
-		if m.width >= 105 {
-			rightW = 28
-			if m.width >= 135 {
-				rightW = 32
-			}
-		}
-		midW := m.width - libW - rightW
-		if midW < 30 {
-			return 0, 0
-		}
-		if rightW == 0 {
+		_, libW, midW, rightW := m.tripleLayoutDims(3)
+		if rightW == 0 || midW < 26 {
 			return 0, 0
 		}
 		row := 2
@@ -736,23 +749,9 @@ func (m *Model) coverPosition() (int, int) {
 	}
 
 	// bento layout
-	if m.width < 76 || m.playlists.Hidden {
+	_, sideW, _, libH, nowPlayingH := m.bentoLayoutDims(4, 1)
+	if sideW == 0 || nowPlayingH-2 < 6 {
 		return 0, 0
-	}
-	bodyH := m.height - 4 - 1
-	if bodyH < 10 {
-		bodyH = 10
-	}
-	nowPlayingH := bodyH * 46 / 100
-	if nowPlayingH < 11 {
-		nowPlayingH = 11
-	}
-	if nowPlayingH > 22 {
-		nowPlayingH = 22
-	}
-	libH := bodyH - nowPlayingH
-	if libH < 6 {
-		libH = 6
 	}
 
 	row := libH + 2
@@ -844,46 +843,48 @@ func (m *Model) renderLibraryContent(innerW, innerH int) string {
 }
 
 func (m *Model) renderNowPlayingBento(innerW, innerH int) string {
-	if innerW < 8 || innerH < 4 {
+	if innerW < 8 || innerH < 2 {
 		return ""
-	}
-	maxCoverRows := innerH - 4
-	if maxCoverRows > 13 {
-		maxCoverRows = 13
-	}
-	if maxCoverRows < 4 {
-		maxCoverRows = 4
-	}
-
-	var coverBlock string
-	if config.Current.ShowCover && m.coverData != nil {
-		lines := m.coverData.SixelLines(innerW, maxCoverRows)
-		if len(lines) > 0 {
-			coverBlock = strings.Join(lines, "\n")
-		}
-	}
-	if coverBlock == "" {
-		phH := maxCoverRows
-		if phH > 6 {
-			phH = 6
-		}
-		phW := innerW - 6
-		if phW < 10 {
-			phW = 10
-		}
-		box := lipgloss.NewStyle().
-			Width(phW).
-			Height(phH).
-			Align(lipgloss.Center, lipgloss.Center).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(style.BorderColor).
-			Foreground(style.InactiveTextColor).
-			Render("NO COVER")
-		coverBlock = lipgloss.PlaceHorizontal(innerW, lipgloss.Center, box)
 	}
 
 	var parts []string
-	parts = append(parts, coverBlock)
+	if innerH >= 6 {
+		maxCoverRows := innerH - 4
+		if maxCoverRows > 13 {
+			maxCoverRows = 13
+		}
+		if maxCoverRows < 4 {
+			maxCoverRows = 4
+		}
+
+		var coverBlock string
+		if config.Current.ShowCover && m.coverData != nil {
+			lines := m.coverData.SixelLines(innerW, maxCoverRows)
+			if len(lines) > 0 {
+				coverBlock = strings.Join(lines, "\n")
+			}
+		}
+		if coverBlock == "" {
+			phH := maxCoverRows
+			if phH > 6 {
+				phH = 6
+			}
+			phW := innerW - 6
+			if phW < 10 {
+				phW = 10
+			}
+			box := lipgloss.NewStyle().
+				Width(phW).
+				Height(phH).
+				Align(lipgloss.Center, lipgloss.Center).
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(style.BorderColor).
+				Foreground(style.InactiveTextColor).
+				Render("NO COVER")
+			coverBlock = lipgloss.PlaceHorizontal(innerW, lipgloss.Center, box)
+		}
+		parts = append(parts, coverBlock)
+	}
 
 	if m.tracker != nil && !m.tracker.IsStoped() {
 		track := m.tracker.CurrentTrack()

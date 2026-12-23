@@ -11,7 +11,7 @@ var (
 	VolumeIndicatorWidth    = 16
 	VolumeIndicatorAutohide = 64
 	SidePanelWidth          = 32
-	SidePanelAutohide       = 64
+	SidePanelAutohide       = 56
 	SearchModalWidth        = 56
 )
 

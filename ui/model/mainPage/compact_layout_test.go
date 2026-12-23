@@ -94,4 +94,33 @@ func TestCompactLayoutExactBounds(t *testing.T) {
 			}
 		}
 	}
+
+	// Laptop quake-panel compact sizes: left panel and lyrics must stay visible without overflow.
+	m.tracker.SetLirycs(true)
+	for _, sz := range []struct{ w, h int }{{64, 18}, {72, 20}, {90, 20}} {
+		m.width = sz.w
+		m.height = sz.h
+		m.playlists.Hidden = m.width < style.SidePanelAutohide
+		outBento := m.viewBento()
+		if !strings.Contains(outBento, "YAMUSIC") {
+			t.Fatalf("bento %dx%d (hidden=%v autohide=%d) should render left library panel; got:\n%s", sz.w, sz.h, m.playlists.Hidden, style.SidePanelAutohide, outBento)
+		}
+		if !strings.Contains(outBento, "Lyrics") {
+			t.Fatalf("bento %dx%d should render lyrics panel", sz.w, sz.h)
+		}
+		for i, l := range strings.Split(outBento, "\n") {
+			if lw := lipgloss.Width(l); lw > sz.w {
+				t.Fatalf("bento %dx%d line %d width overflow: got %d, max %d", sz.w, sz.h, i, lw, sz.w)
+			}
+		}
+		outTriple := m.viewTriple()
+		if !strings.Contains(outTriple, "Library") {
+			t.Fatalf("triple %dx%d should render left library panel", sz.w, sz.h)
+		}
+		for i, l := range strings.Split(outTriple, "\n") {
+			if lw := lipgloss.Width(l); lw > sz.w {
+				t.Fatalf("triple %dx%d line %d width overflow: got %d, max %d", sz.w, sz.h, i, lw, sz.w)
+			}
+		}
+	}
 }
